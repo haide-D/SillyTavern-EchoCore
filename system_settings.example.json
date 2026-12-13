@@ -3,5 +3,6 @@
     "auto_generate": true,
     "base_dir": "./MyCharacters",
     "sovits_model_dir": "",
+    "sovits_text_split_method": "",
     "cache_dir": "./Cache"
 }

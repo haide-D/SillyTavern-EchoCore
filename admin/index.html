@@ -16,7 +16,7 @@
         <aside class="sidebar">
             <div class="logo">
                 <h1>🎙️ TTS 管理</h1>
-                <p class="version">v3.4.5</p>
+                <p class="version">v3.4.6</p>
             </div>
 
             <nav class="nav">
@@ -435,6 +435,19 @@
                             <label>GPT-SoVITS API 地址</label>
                             <input type="text" id="setting-sovits-host" class="input" value="http://127.0.0.1:9880">
                             <small>GPT-SoVITS 推理服务的 API 地址</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="setting-sovits-text-split">正文文本切割</label>
+                            <select id="setting-sovits-text-split" class="select">
+                                <option value="">沿用推理服务默认设置</option>
+                                <option value="cut0">cut0 - 不分割</option>
+                                <option value="cut1">cut1 - 每四句一组</option>
+                                <option value="cut2">cut2 - 按句凑约 50 字</option>
+                                <option value="cut3">cut3 - 按中文句号</option>
+                                <option value="cut4">cut4 - 按英文句号</option>
+                                <option value="cut5">cut5 - 按标点符号</option>
+                            </select>
+                            <small>适用于正文对白和全文朗读。长对白可先试 cut5，停顿太多时可试 cut2。电话切割单独设置。</small>
                         </div><a class="subtle-link" href="#dashboard">前往仪表盘管理推理服务 →</a></div></div>
 <div id="settings-tab-minimax" class="settings-tab-content">
                     <div class="settings-form">
@@ -950,11 +963,11 @@
                             <label>文本分割方法</label>
                             <select id="setting-tts-text-split-method" class="select">
                                 <option value="cut0">cut0 - 不分割</option>
-                                <option value="cut1">cut1 - 按标点分割</option>
-                                <option value="cut2">cut2 - 按句子分割</option>
-                                <option value="cut3">cut3 - 按段落分割</option>
-                                <option value="cut4">cut4 - 按长度分割</option>
-                                <option value="cut5">cut5 - 智能分割</option>
+                                <option value="cut1">cut1 - 每四句一组</option>
+                                <option value="cut2">cut2 - 按句凑约 50 字</option>
+                                <option value="cut3">cut3 - 按中文句号</option>
+                                <option value="cut4">cut4 - 按英文句号</option>
+                                <option value="cut5">cut5 - 按标点符号</option>
                             </select>
                             <small>文本分割策略</small>
                         </div>

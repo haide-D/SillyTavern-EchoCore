@@ -4,7 +4,7 @@ from typing import Optional, List
 import os
 import shutil
 
-from config import (ELEVENLABS_MODELS, init_settings, save_json, load_json,
+from config import (ELEVENLABS_MODELS, SOVITS_SPLIT_METHODS, init_settings, save_json, load_json,
                     prepare_elevenlabs_settings_update, SETTINGS_FILE)
 from services.prompt_presets import validate_prompt_presets
 
@@ -440,6 +440,9 @@ async def get_settings():
 @router.post("/settings")
 async def update_settings(settings: dict):
     """更新系统配置"""
+    method = settings.get('sovits_text_split_method', '')
+    if method != '' and method not in SOVITS_SPLIT_METHODS:
+        raise HTTPException(status_code=400, detail='正文文本切割仅支持默认值或 cut0 至 cut5')
     eleven = settings.get('elevenlabs_tts')
     if isinstance(eleven, dict) and 'model' in eleven:
         model = eleven['model']

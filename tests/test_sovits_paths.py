@@ -81,6 +81,27 @@ class RequestMappingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('file not found', result['message'])
             self.client.get.return_value = httpx.Response(200, content=b'audio')
 
+    async def test_dialogue_split_and_cache(self):
+        args = dict(text='长对白，分句测试。' * 30, ref_audio_path=self.ref)
+        with patch('routers.tts.get_current_dirs', return_value=(self.temp.name, self.temp.name)), \
+             patch('routers.tts.get_sovits_host', return_value='http://localhost:9880'), \
+             patch('routers.tts.init_settings', return_value=self.cfg), \
+             patch('routers.tts.apply_text_replacements', side_effect=lambda text: text):
+            for method in [None, 'cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']:
+                if method:
+                    self.cfg['sovits_text_split_method'] = method
+                self.assertFalse((await tts.tts_proxy(**args, check_only='true'))['cached'])
+                await tts.tts_proxy(**args)
+                params = self.client.get.call_args.kwargs['params']
+                if method:
+                    self.assertEqual(params['text_split_method'], method)
+                else:
+                    self.assertNotIn('text_split_method', params)
+                self.assertTrue((await tts.tts_proxy(**args, check_only='true'))['cached'])
+            self.cfg['sovits_text_split_method'] = ''
+            await tts.tts_proxy(**args)
+            self.assertEqual(self.client.get.await_count, 7)
+
     async def test_all_tts_entrypoints(self):
         with patch('routers.tts.get_current_dirs', return_value=(self.temp.name, self.temp.name)), patch('routers.tts.get_sovits_host', return_value='http://localhost:9880'), patch('routers.tts.apply_text_replacements', side_effect=lambda text: text):
             await tts.tts_proxy(text='normal test', ref_audio_path=self.ref)
@@ -102,6 +123,11 @@ class SettingsTests(unittest.TestCase):
             with patch('routers.admin.SETTINGS_FILE', file), patch('routers.admin.init_settings', side_effect=lambda: load_json(file)):
                 app = FastAPI(); app.include_router(admin.router)
                 with TestClient(app) as client:
+                    for method in ['cut5', '']:
+                        payload = {'sovits_text_split_method': method}
+                        self.assertEqual(client.post('/settings', json=payload).status_code, 200)
+                        self.assertEqual(client.get('/settings').json()['sovits_text_split_method'], method)
+                    self.assertEqual(client.post('/settings', json={'sovits_text_split_method': 'cut6'}).status_code, 400)
                     for remote in [r'Z:\MyCharacters', '']:
                         self.assertEqual(client.post('/settings', json={'sovits_model_dir': remote}).status_code, 200)
                         self.assertEqual(client.get('/settings').json()['sovits_model_dir'], remote)

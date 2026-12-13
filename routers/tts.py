@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from typing import Optional, Union, List
 from pydantic import BaseModel
 
-from config import get_current_dirs, get_sovits_host, apply_text_replacements
+from config import SOVITS_SPLIT_METHODS, init_settings, get_current_dirs, get_sovits_host, apply_text_replacements
 from utils import maintain_cache_size
 
 router = APIRouter()
@@ -501,15 +501,19 @@ async def tts_proxy(
     _, cache_dir = get_current_dirs()
 
     try:
-        # 新缓存Key: 包含情绪与语速
+        method = init_settings().get("sovits_text_split_method")
+        if method not in SOVITS_SPLIT_METHODS:
+            method = None
+        # 沿用服务端默认值时保留原缓存键，显式选择时隔离各切割方式。
+        split_tag = f"_{method}" if method else ""
         speed_tag = f"_sp{actual_speed}" if actual_speed != 1.0 else ""
-        new_key = f"{text}_{actual_emotion}_{text_lang}_{prompt_lang}{speed_tag}"
+        new_key = f"{text}_{actual_emotion}_{text_lang}_{prompt_lang}{speed_tag}{split_tag}"
         new_hash = hashlib.md5(new_key.encode('utf-8')).hexdigest()
         new_filename = f"{new_hash}.wav"
         new_cache_path = os.path.join(cache_dir, new_filename)
         
         # 旧缓存Key: 包含音频路径 (用于兼容旧数据)
-        old_key = f"{text}_{ref_audio_path}_{prompt_text}_{text_lang}_{prompt_lang}{speed_tag}"
+        old_key = f"{text}_{ref_audio_path}_{prompt_text}_{text_lang}_{prompt_lang}{speed_tag}{split_tag}"
         old_hash = hashlib.md5(old_key.encode('utf-8')).hexdigest()
         old_filename = f"{old_hash}.wav"
         old_cache_path = os.path.join(cache_dir, old_filename)
@@ -574,6 +578,9 @@ async def tts_proxy(
                 "speed_factor": actual_speed,
                 "streaming_mode": "false" # 明确关闭流式
             }
+
+            if method:
+                params["text_split_method"] = method
 
             try:
                 async with httpx.AsyncClient(timeout=120.0, trust_env=model_trust_env(url)) as client:

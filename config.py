@@ -120,6 +120,9 @@ def save_json(filename, data):
     except Exception as e:
         print(f"[Config] ❌ 保存 {filename} 失败: {e}")
 
+SOVITS_SPLIT_METHODS = ("cut0", "cut1", "cut2", "cut3", "cut4", "cut5")
+
+
 def init_settings():
     """初始化并读取设置，确保文件和目录存在"""
     settings = load_json(SETTINGS_FILE)
@@ -136,6 +139,7 @@ def init_settings():
         "iframe_mode": False,
         "bubble_style": "default",
         "sovits_host": SOVITS_HOST,
+        "sovits_text_split_method": "",
         "manager_port": DEFAULT_MANAGER_PORT,
         "developer_mode": False
     }

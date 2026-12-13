@@ -140,6 +140,8 @@ export async function loadSettings() {
         const baseDirEl = document.getElementById('setting-base-dir');
         const cacheDirEl = document.getElementById('setting-cache-dir');
         const sovitsHostEl = document.getElementById('setting-sovits-host');
+        const splitEl = document.getElementById('setting-sovits-text-split');
+        if (splitEl) splitEl.value = settings.sovits_text_split_method || '';
         const managerPortEl = document.getElementById('setting-manager-port');
         const defaultLangEl = document.getElementById('setting-default-lang');
         const devModeEl = document.getElementById('setting-developer-mode');
@@ -452,6 +454,9 @@ export async function saveSettings(scope = 'system') {
         const key = providerFields[selectedProvider];
         if (!key) return;
         payload = { [key]: settings[key] };
+        if (selectedProvider === 'gpt_sovits') {
+            payload.sovits_text_split_method = document.getElementById('setting-sovits-text-split').value;
+        }
     } else {
         for (const key of Object.values(providerFields)) delete payload[key];
     }
