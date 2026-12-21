@@ -8,7 +8,7 @@ import { extension_settings, getContext } from '../../../extensions.js';
 
 // 导入子模块
 import * as TTS_Utils from './frontend/js/utils.js';
-import { TTS_API } from './frontend/js/api.js';
+import { BackendError, TTS_API } from './frontend/js/api.js';
 import { TTS_State } from './frontend/js/state.js';
 import { TTS_Parser } from './frontend/js/dom_parser.js';
 import { TTS_Scheduler } from './frontend/js/scheduler.js';
@@ -129,6 +129,7 @@ function initPlugin() {
             $('#tts-manager-btn').css({ 'border-color': 'rgba(255,255,255,0.3)', 'color': '#fff' }).text('🔊 TTS配置');
 
             const data = await TTS_API.getData();
+            $('#tts-emergency-box').remove();
 
             // 更新 State
             CACHE.models = data.models;
@@ -177,14 +178,13 @@ function initPlugin() {
             // 开发者模式主题测试器
             ThemeTesterUI.init(CACHE.settings);
         } catch (e) {
-            console.error("🔴 [TTS Backend Error]:", e);
-            console.log("🔴 [Debug] 准备弹出救援配置界面...");
-            TTS_Utils.showNotification("❌ 未检测到 TTS 后端服务", "error");
-            $('#tts-manager-btn').css({ 'border-color': '#ff5252', 'color': '#ff5252' }).text('⚠️ TTS断开');
-
-            console.log("🔴 [Debug] 调用 showEmergencyConfig, 当前目标 =", currentUrls.httpUrl);
-            showEmergencyConfig(currentUrls.httpUrl);
-            console.log("🔴 [Debug] showEmergencyConfig 调用完成");
+            console.error('[TTS] 刷新失败', e);
+            if (!(e instanceof BackendError)) {
+                TTS_Utils.showNotification('TTS 插件刷新异常，请刷新酒馆页面。若仍失败，请查看控制台。', 'error');
+                return;
+            }
+            $('#tts-manager-btn').css({ 'border-color': '#ff5252', 'color': '#ff5252' }).text('⚠️ TTS 加载失败');
+            showEmergencyConfig(currentUrls.httpUrl, e);
         }
     }
 
@@ -312,8 +312,11 @@ function initPlugin() {
 }
 
 // ================= [新增] 救援模式 UI (手动 IP 配置) =================
-function showEmergencyConfig(currentApi) {
-    if ($('#tts-emergency-box').length > 0) return;
+function showEmergencyConfig(currentApi, error) {
+    if ($('#tts-emergency-box').length > 0) {
+        updateEmergencyMessage(currentApi, error);
+        return;
+    }
 
     const html = `
         <div id="tts-emergency-box" style="
@@ -321,14 +324,16 @@ function showEmergencyConfig(currentApi) {
             background: #2d3436; color: #fff; padding: 15px;
             border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
             font-family: sans-serif; font-size: 14px; border: 1px solid #ff7675;
-            max-width: 320px;
+            box-sizing:border-box; width:min(350px, 95vw); max-height:95vh; overflow:auto; overflow-wrap:anywhere;
         ">
-            <div style="font-weight:bold; color:#ff7675; margin-bottom:8px;">⚠️ 无法连接插件后端，请检查是否开启插件后端</div>
-            <div style="font-size:12px; color:#aaa; margin-bottom:8px;">尝试连接: ${currentApi} 失败。<br>请输入电脑 IP、域名或反代 URL：</div>
+            <div id="tts-emergency-title" role="alert" style="font-weight:bold; color:#ff9090; margin-bottom:8px;"></div>
+            <div id="tts-emergency-hint" style="line-height:1.5; margin-bottom:8px;"></div>
+            <div id="tts-emergency-endpoint" style="font-size:13px; color:#ccc; margin-bottom:10px; user-select:text;"></div>
+            <label for="tts-emergency-ip">电脑 IP、域名或反代网址</label>
 
             <input type="text" id="tts-emergency-ip" placeholder="例如: 64.83.25.198 或 https://tts.xxx.com"
                 style="width:100%; box-sizing:border-box; padding:5px; margin-bottom:6px; border-radius:4px; border:none;">
-            <input type="number" id="tts-emergency-port" placeholder="端口号 (默认 3000，反代URL忽略)" value="${remoteConfig.port || 3000}"
+            <input type="number" id="tts-emergency-port" placeholder="端口号 (默认 3000，反代URL忽略)" value="3000"
                 style="width:100%; box-sizing:border-box; padding:5px; margin-bottom:6px; border-radius:4px; border:none;">
             <input type="password" id="tts-emergency-token" placeholder="访问凭证 / API Token (开启鉴权时填写)"
                 style="width:100%; box-sizing:border-box; padding:5px; margin-bottom:8px; border-radius:4px; border:none;">
@@ -345,6 +350,7 @@ function showEmergencyConfig(currentApi) {
     `;
 
     $('body').append(html);
+    updateEmergencyMessage(currentApi, error);
 
     const currentSaved = TTS_Utils.getLatestRemoteConfig();
     if (currentSaved.ip) $('#tts-emergency-ip').val(currentSaved.ip);
@@ -392,9 +398,16 @@ function showEmergencyConfig(currentApi) {
             }
         }
 
-        alert(`设置已永久保存: ${ip}\n页面即将刷新...`);
+        alert('连接设置已保存，刷新后将重新连接。');
         location.reload();
     });
+}
+
+function updateEmergencyMessage(currentApi, error) {
+    const base = currentApi.split(/[?#]/)[0].replace(/^(https?:\/\/).*@/i, '$1');
+    $('#tts-emergency-title').text('⚠️ ' + error.title);
+    $('#tts-emergency-hint').text(error.hint);
+    $('#tts-emergency-endpoint').text(base + '/get_data');
 }
 
 // ================= 3. 启动插件 =================

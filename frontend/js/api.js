@@ -1,4 +1,40 @@
 // static/js/api.js
+export class BackendError extends Error {
+    constructor(title, hint) {
+        super(`${title}。${hint}`);
+        this.title = title;
+        this.hint = hint;
+    }
+}
+
+function requestError(base, status) {
+    if (status) {
+        const title = `TTS 后端返回 HTTP ${status}`;
+        if (status === 401 || status === 403) {
+            return new BackendError(title, '访问被拒绝。请核对 API Token 和反向代理的访问权限。');
+        }
+        if (status === 404) {
+            return new BackendError(title, '找不到 /get_data。请填写后端根地址，去掉末尾的 /admin，并检查反代路径。');
+        }
+        return new BackendError(title, '请检查后端和反向代理日志中的 /get_data 请求。');
+    }
+
+    let url;
+    try {
+        url = new URL(base);
+    } catch {
+        return new BackendError('TTS 地址格式有误', '请填写电脑 IP 或完整的反向代理网址。');
+    }
+    const loopback = /^(127\.|localhost$|.*\.localhost$|\[::1\]$)/i.test(url.hostname);
+    if (window.location.protocol === 'https:' && url.protocol === 'http:' && !loopback) {
+        return new BackendError('浏览器可能拦截了 HTTP 请求',
+            '酒馆使用 HTTPS，直接打开管理面板时可以访问 HTTP，但酒馆内的请求可能被拦截。请为后端配置 HTTPS 反代，再填写完整的 https:// 地址。');
+    }
+    return new BackendError('无法连接 TTS 后端', loopback
+        ? '当前地址指向浏览器所在设备。手机访问请填写运行后端的电脑 IP 或反代网址。本机使用请检查服务和端口。'
+        : '请在同一浏览器打开下方接口地址。打不开请检查组网、端口和后端服务，能打开请检查跨域或浏览器访问权限。');
+}
+
 export const TTS_API = {
     baseUrl: "",
     apiToken: "",
@@ -59,14 +95,21 @@ export const TTS_API = {
             });
             clearTimeout(timeoutId);
 
-            if (!res.ok) throw new Error("API Connection Failed");
-            return await res.json();
+            if (!res.ok) throw requestError(this.baseUrl, res.status);
+            const data = await res.json();
+            if (!data?.models || !data.mappings) throw new SyntaxError('Invalid /get_data response');
+            return data;
         } catch (error) {
-            clearTimeout(timeoutId);
             if (error.name === 'AbortError') {
-                throw new Error("连接超时 (3秒)");
+                throw new BackendError('TTS 请求超时（3 秒）', '请稍后重试。若反复超时，请检查网络延迟和后端响应速度。');
             }
+            if (error instanceof SyntaxError) {
+                throw new BackendError('TTS 接口返回的数据格式有误', '请检查 /get_data 是否被重定向到登录页或管理页面，并核对前后端版本。');
+            }
+            if (error instanceof TypeError) throw requestError(this.baseUrl);
             throw error;
+        } finally {
+            clearTimeout(timeoutId);
         }
     },
 
