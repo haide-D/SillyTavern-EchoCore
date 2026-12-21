@@ -28,67 +28,90 @@ export class GPTSoVITSProvider extends BaseTTSProvider {
         return true;
     }
 
+    _resolveLangCode() {
+        const settings = window.TTS_State ? window.TTS_State.CACHE.settings : {};
+        const currentLang = settings.default_lang || 'default';
+        if (currentLang === 'Japanese' || currentLang === '日语') return 'ja';
+        if (currentLang === 'English' || currentLang === '英语') return 'en';
+        return 'zh';
+    }
+
+    _resolveSpeaker(task, modelConfig) {
+        return task.charName || task.speaker || task.character || (modelConfig && modelConfig.name) || '';
+    }
+
+    _resolveModelName(task, modelConfig) {
+        const speaker = this._resolveSpeaker(task, modelConfig);
+        const mapped = speaker ? window.TTS_State?.CACHE?.mappings?.[speaker] : '';
+        return task.voiceOverride || mapped || (modelConfig && modelConfig.name) || speaker || '';
+    }
+
+    _resolveSpeed(task, modelConfig) {
+        const speaker = this._resolveSpeaker(task, modelConfig);
+        return (window.TTS_PromptInjector && typeof window.TTS_PromptInjector.getModelSpeed === 'function')
+            ? window.TTS_PromptInjector.getModelSpeed(speaker)
+            : 1.0;
+    }
+
+    getCacheIdentity(charName, voiceOverride) {
+        const mapped = voiceOverride || window.TTS_State?.CACHE?.mappings?.[charName] || '';
+        const modelCfg = window.TTS_State?.CACHE?.models?.[mapped] || {};
+        const settings = window.TTS_State?.CACHE?.settings || {};
+        return [
+            this.name,
+            mapped,
+            modelCfg.gpt_path || '',
+            modelCfg.sovits_path || '',
+            this._resolveLangCode(),
+            settings.sovits_text_split_method || '',
+            window.TTS_PromptInjector?.getModelSpeed?.(charName) || 1.0,
+        ];
+    }
+
+    _buildProxyParams(task, modelConfig) {
+        const ref = task.selectedRef;
+        const langCode = this._resolveLangCode();
+        const speed = this._resolveSpeed(task, modelConfig);
+        const speaker = this._resolveSpeaker(task, modelConfig);
+        const modelName = this._resolveModelName(task, modelConfig);
+
+        const params = {
+            text: task.text,
+            text_lang: langCode,
+            ref_audio_path: ref.path,
+            prompt_text: ref.text,
+            prompt_lang: langCode,
+            emotion: task.emotion || 'default',
+            speed: speed,
+            speed_factor: speed,
+        };
+        if (speaker) params.speaker = speaker;
+        if (modelName) params.model_name = modelName;
+        if (modelConfig?.gpt_path) params.gpt_path = modelConfig.gpt_path;
+        if (modelConfig?.sovits_path) params.sovits_path = modelConfig.sovits_path;
+        return params;
+    }
+
     async checkCache(task, modelConfig) {
         try {
-            const ref = task.selectedRef;
-            if (!ref) return { cached: false };
-
-            // 获取该角色或模型的独立语速配置
-            const speed = (window.TTS_PromptInjector && typeof window.TTS_PromptInjector.getModelSpeed === 'function')
-                ? window.TTS_PromptInjector.getModelSpeed(task.speaker || task.character || (modelConfig && modelConfig.name))
-                : 1.0;
-
-            const params = {
-                text: task.text,
-                text_lang: "zh",
-                ref_audio_path: ref.path,
-                prompt_text: ref.text,
-                prompt_lang: "zh",
-                emotion: task.emotion,
-                speed: speed,
-                speed_factor: speed
-            };
+            if (!task.selectedRef) return { cached: false };
+            const params = this._buildProxyParams(task, modelConfig);
             return await window.TTS_API.checkCache(params);
-        } catch { 
-            return { cached: false }; 
+        } catch {
+            return { cached: false };
         }
     }
 
     async generateAudio(task, modelConfig) {
         this.validateConfig();
-        const { text, emotion, key, selectedRef } = task;
-
-        if (!selectedRef) {
+        if (!task.selectedRef) {
             throw new Error("Missing reference audio for GPT-SoVITS generation");
         }
 
-        // 获取全局设置（由于历史原因，部分设置放在 window.TTS_State.CACHE.settings）
-        const settings = window.TTS_State ? window.TTS_State.CACHE.settings : {};
-        const currentLang = settings.default_lang || 'default';
-        
-        let promptLangCode = "zh";
-        if (currentLang === "Japanese" || currentLang === "日语") promptLangCode = "ja";
-        if (currentLang === "English" || currentLang === "英语") promptLangCode = "en";
-
-        // 获取该角色或模型的独立语速配置
-        const speed = (window.TTS_PromptInjector && typeof window.TTS_PromptInjector.getModelSpeed === 'function')
-            ? window.TTS_PromptInjector.getModelSpeed(task.speaker || task.character || (modelConfig && modelConfig.name))
-            : 1.0;
-
-        const params = {
-            text: text,
-            text_lang: promptLangCode,
-            ref_audio_path: selectedRef.path,
-            prompt_text: selectedRef.text,
-            prompt_lang: promptLangCode,
-            emotion: emotion,
-            speed: speed,
-            speed_factor: speed
-        };
-
+        const params = this._buildProxyParams(task, modelConfig);
         if (task.forceRegenerate) params.force_regenerate = true;
         const { blob, filename } = await window.TTS_API.generateAudio(params);
-        
+
         return {
             blob: blob,
             audioUrl: URL.createObjectURL(blob),

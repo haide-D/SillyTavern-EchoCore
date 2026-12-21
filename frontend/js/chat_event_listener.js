@@ -328,13 +328,4 @@ export const ChatEventListener = {
 
 };
 
-// 自动初始化
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        ChatEventListener.init();
-    });
-} else {
-    ChatEventListener.init();
-}
-
 export default ChatEventListener;

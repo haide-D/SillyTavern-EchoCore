@@ -1,8 +1,11 @@
+import { RUNTIME_KEY } from './runtime_mode.js';
 import { mountElevenLabsSettings, syncElevenLabsSettings } from './elevenlabs_ui.js';
 // frontend/js/settings_ui.js
 import { resolveBackendUrls, getAllMiniMaxVoices } from './utils.js';
 import { TTS_API } from './api.js';
 import { mountPromptPresets } from './prompt_presets_ui.js';
+import { ProviderManager } from './providers/provider_manager.js';
+import { OnboardingWizard } from './onboarding_wizard.js';
 
 const MODULE_NAME = 'st_direct_tts';
 // 动态基于当前模块定位 settings.html，自动兼容任何文件夹名称 (st-direct-tts 或 SillyTavern-GPT-SoVITS 等)
@@ -235,8 +238,16 @@ export async function initSettingsUI() {
         const settingsHtml = await $.get(HTML_PATH);
         $('#extensions_settings').append(settingsHtml);
 
+        const mode = window.EchoCoreRuntimeMode;
+        const $apply = $('#echocore-runtime-apply').on('click', () => location.reload());
+        $('#echocore-runtime-mode').val(mode).on('change', function () {
+            localStorage.setItem(RUNTIME_KEY, this.value);
+            $apply.prop('hidden', this.value === mode);
+        });
+        if (mode === 'lite') $('#st-direct-tts-settings [data-echo-full]').hide();
+
         // 1. 绑定初始值
-        $('#tts-ext-master-enabled').prop('checked', config.enabled !== false);
+        $('#tts-ext-master-enabled').prop('checked', config.enabled !== false && window.TTS_State?.CACHE?.settings?.enabled !== false);
         $('#tts-ext-use-remote').prop('checked', !!config.use_remote);
         $('#tts-ext-remote-fields').toggle(!!config.use_remote);
         $('#tts-ext-remote-ip').val(config.remote_ip || '');
@@ -248,7 +259,7 @@ export async function initSettingsUI() {
         const $providerSelect = $('#tts-provider-select');
         $providerSelect.val(config.active_provider || 'gpt_sovits');
         switchProviderPanel(config.active_provider || 'gpt_sovits');
-        mountPromptPresets();
+        if (mode === 'full') mountPromptPresets();
         mountElevenLabsSettings();
 
         if (config.provider_settings?.minimax) {
@@ -283,27 +294,9 @@ export async function initSettingsUI() {
         };
         updateAdminLink();
 
-        // 1.5 自动从后端拉取并双向对齐系统级云端配置 (彻底打通 Admin 控制台与酒馆插件设置)
+        // index.js 负责唯一一次启动请求。晚于请求挂载时只回填缓存。
         const cachedSettings = window.TTS_State?.CACHE?.settings;
-        if (cachedSettings) {
-            syncUIFromBackendSettings(cachedSettings);
-        }
-        (async () => {
-            try {
-                const api = window.TTS_API || TTS_API;
-                if (api && typeof api.getData === 'function') {
-                    const latestData = await api.getData();
-                    if (latestData && latestData.settings) {
-                        if (window.TTS_State?.CACHE) {
-                            window.TTS_State.CACHE.settings = { ...window.TTS_State.CACHE.settings, ...latestData.settings };
-                        }
-                        syncUIFromBackendSettings(latestData.settings);
-                    }
-                }
-            } catch (syncErr) {
-                console.warn('[ST-Direct-TTS] 异步同步后端系统配置跳过(可能离线):', syncErr.message);
-            }
-        })();
+        if (cachedSettings) syncUIFromBackendSettings(cachedSettings);
 
         // 绑定手动同步服务端配置按钮
         $('#tts-ext-sync-backend-btn').on('click', async function () {
@@ -311,13 +304,8 @@ export async function initSettingsUI() {
             const origHtml = $btn.html();
             $btn.prop('disabled', true).html('<span>🔄 同步中...</span>');
             try {
-                const api = window.TTS_API || TTS_API;
-                const latestData = await api.getData();
-                if (latestData && latestData.settings) {
-                    if (window.TTS_State?.CACHE) {
-                        window.TTS_State.CACHE.settings = { ...window.TTS_State.CACHE.settings, ...latestData.settings };
-                    }
-                    syncUIFromBackendSettings(latestData.settings);
+                const latestData = await window.refreshTTS();
+                if (latestData?.settings) {
                     alert('✅ 成功从服务端同步最新的 MiniMax / Fish.audio 配置！');
                 } else {
                     alert('⚠️ 服务端未返回配置数据，请检查后端连接');
@@ -331,12 +319,8 @@ export async function initSettingsUI() {
 
         // 2. 绑定事件
         // 主开关
-        $('#tts-ext-master-enabled').on('change', (e) => {
-            config.enabled = $(e.target).prop('checked');
-            if (window.TTS_State && window.TTS_State.CACHE && window.TTS_State.CACHE.settings) {
-                window.TTS_State.CACHE.settings.enabled = config.enabled;
-            }
-            context.saveSettingsDebounced();
+        $('#tts-ext-master-enabled').on('change', function () {
+            window.TTS_UI.CTX.Callbacks.toggleMasterSwitch(this.checked, { localOnly: true });
         });
 
         // 自动注入聊天开关
@@ -345,69 +329,34 @@ export async function initSettingsUI() {
             context.saveSettingsDebounced();
         });
 
-        // 远程连接模式开关
-        $('#tts-ext-use-remote').on('change', (e) => {
-            const isRemote = $(e.target).prop('checked');
-            config.use_remote = isRemote;
-            $('#tts-ext-remote-fields').toggle(isRemote);
-            // 同步回存 localStorage 保证全模块兼容
+        function saveConnection() {
             localStorage.setItem('tts_plugin_remote_config', JSON.stringify({
-                useRemote: isRemote,
+                useRemote: config.use_remote,
                 ip: config.remote_ip || '',
                 port: config.remote_port || 3000,
                 token: config.remote_token || ''
             }));
             updateAdminLink();
             context.saveSettingsDebounced();
+        }
+        $('#tts-ext-use-remote').on('change', function () {
+            config.use_remote = this.checked;
+            $('#tts-ext-remote-fields').toggle(this.checked);
+            saveConnection();
         });
-
-        // 远程 IP / URL
-        $('#tts-ext-remote-ip').on('input', (e) => {
-            config.remote_ip = $(e.target).val().trim();
-            localStorage.setItem('tts_plugin_remote_config', JSON.stringify({
-                useRemote: config.use_remote,
-                ip: config.remote_ip,
-                port: config.remote_port || 3000,
-                token: config.remote_token || ''
-            }));
-            updateAdminLink();
-            context.saveSettingsDebounced();
-        });
-
-        // 远程端口
-        $('#tts-ext-remote-port').on('input', (e) => {
-            config.remote_port = parseInt($(e.target).val()) || 3000;
-            localStorage.setItem('tts_plugin_remote_config', JSON.stringify({
-                useRemote: config.use_remote,
-                ip: config.remote_ip || '',
-                port: config.remote_port,
-                token: config.remote_token || ''
-            }));
-            updateAdminLink();
-            context.saveSettingsDebounced();
-        });
-
-        // 远程 Token
-        $('#tts-ext-remote-token').on('input', (e) => {
-            config.remote_token = $(e.target).val().trim();
-            localStorage.setItem('tts_plugin_remote_config', JSON.stringify({
-                useRemote: config.use_remote,
-                ip: config.remote_ip || '',
-                port: config.remote_port || 3000,
-                token: config.remote_token
-            }));
-            updateAdminLink();
-            context.saveSettingsDebounced();
-        });
+        for (const field of ['ip', 'port', 'token']) {
+            $('#tts-ext-remote-' + field).on('input', function () {
+                config['remote_' + field] = field === 'port' ? parseInt(this.value, 10) || 3000 : this.value.trim();
+                saveConnection();
+            });
+        }
 
         // 供应商选择
-        $providerSelect.on('change', (e) => {
-            const val = $(e.target).val();
-            config.active_provider = val;
-            switchProviderPanel(val);
-            window.TTS_PromptInjector?.refreshAndInject();
-            context.saveSettingsDebounced();
-        });
+        ProviderManager.onProviderChanged = provider => {
+            $providerSelect.val(provider);
+            switchProviderPanel(provider);
+        };
+        $providerSelect.on('change', e => ProviderManager.setActiveProvider(e.target.value));
 
         // MiniMax 字段同步
         const syncMinimaxBackend = () => {
@@ -1282,30 +1231,12 @@ export async function initSettingsUI() {
             loadFishVoices();
         });
 
-        /* 
-        // 每日剧本盲盒与匿名统计开关 (暂未开放)
-        $('#tts-ext-telemetry-enabled').on('change', (e) => {
-            const enabled = $(e.target).prop('checked');
-            config.telemetry_enabled = enabled;
-            context.saveSettingsDebounced();
-            if (DailyEgg) {
-                DailyEgg.state.isEnabled = enabled;
-                if (enabled) {
-                    DailyEgg.init();
-                } else {
-                    DailyEgg.renderUI();
-                }
-            d杜宇航35448
-            
-        });
-
-        // 初始化每日盲盒与无感打点
-        DailyEgg.init().catch(err => {
-            console.warn('[ST-Direct-TTS] 每日盲盒初始化异常:', err);
-        });
-        */
 
         renderExtSkippedSpeakers();
+        $('#echocore-open-onboarding-btn').on('click', () => {
+            OnboardingWizard.open();
+        });
+        OnboardingWizard.mountOnboardingBanner(document.querySelector('#echocore-onboarding-banner-slot'));
         console.log('[ST-Direct-TTS] ✅ 酒馆原生扩展设置面板挂载并初始化完成');
 
     } catch (error) {

@@ -12,9 +12,10 @@ import subprocess
 class VersionManager:
     """版本管理工具类"""
     
-    GITHUB_REPO = "haide-D/SillyTavern-GPT-SoVITS"
+    GITHUB_REPO = "haide-D/SillyTavern-EchoCore"
     GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
     REQUEST_TIMEOUT = 30  # 30秒超时
+    UNTRACKED_MIGRATION_PATHS = ('data/', 'runtime/')
     
     def __init__(self, base_dir: str = None):
         """
@@ -183,6 +184,73 @@ class VersionManager:
         
         return result
     
+    def _ensure_local_git_exclude(self, path: str) -> None:
+        """
+        确保本地 .git/info/exclude 忽略待迁移目录，避免后续 git stash -u 误打包或删除
+        正在运行的 runtime/python/python.exe 等本地工作区文件。
+        """
+        try:
+            exclude_file = os.path.join(self.base_dir, '.git', 'info', 'exclude')
+            if not os.path.isdir(os.path.dirname(exclude_file)):
+                return
+            existing = ''
+            if os.path.exists(exclude_file):
+                with open(exclude_file, 'r', encoding='utf-8') as f:
+                    existing = f.read()
+            normalized = path.rstrip('/') + '/'
+            existing_lines = {line.strip() for line in existing.splitlines()}
+            if normalized not in existing_lines and path.rstrip('/') not in existing_lines:
+                prefix = '\n' if existing and not existing.endswith('\n') else ''
+                with open(exclude_file, 'a', encoding='utf-8') as f:
+                    f.write(f'{prefix}{normalized}\n')
+        except Exception:
+            pass
+
+    def _untrack_ignored_paths(self, paths=None) -> list:
+        """
+        安全移除应被 .gitignore 忽略但历史上仍处于 Git 跟踪中的目录（保留工作区磁盘文件），
+        避免老用户通过内置 runtime/python/python.exe 运行服务时一键更新触发文件占用报错。
+
+        Args:
+            paths: 要清理的目录列表，默认清理 data/ 与 runtime/
+
+        Returns:
+            成功从 Git 索引移除的路径列表
+        """
+        target_paths = tuple(paths) if paths is not None else self.UNTRACKED_MIGRATION_PATHS
+        cleaned_paths = []
+
+        for path in target_paths:
+            try:
+                rm_result = subprocess.run(
+                    ['git', 'rm', '-r', '--cached', path],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    cwd=self.base_dir
+                )
+                if getattr(rm_result, 'returncode', 1) == 0:
+                    cleaned_paths.append(path)
+                    self._ensure_local_git_exclude(path)
+            except Exception:
+                # 如果清理失败(比如文件本来就不在跟踪中),忽略错误继续
+                pass
+
+        if cleaned_paths:
+            try:
+                joined = ', '.join(cleaned_paths)
+                subprocess.run(
+                    ['git', 'commit', '-m', f'chore: 清理不应跟踪的本地目录 ({joined})'],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    cwd=self.base_dir
+                )
+            except Exception:
+                pass
+
+        return cleaned_paths
+
     def git_pull_update(self, progress_callback=None) -> Dict:
         """
         使用 git pull 更新 Git 仓库
@@ -237,26 +305,9 @@ class VersionManager:
             if progress_callback:
                 progress_callback(2, 5, f'检查仓库状态 ({current_branch})...')
             
-            # 先尝试清理应该被 gitignore 但仍在 Git 跟踪中的文件
-            # 这样可以避免老用户因为之前提交了 data/ 等文件而无法更新
-            try:
-                # 移除 Git 缓存中应该被忽略的文件,但保留工作区文件
-                subprocess.run(
-                    ['git', 'rm', '-r', '--cached', 'data/'],
-                    capture_output=True,
-                    timeout=10,
-                    cwd=self.base_dir
-                )
-                # 如果成功移除,自动提交这个清理操作
-                subprocess.run(
-                    ['git', 'commit', '-m', 'chore: 清理不应跟踪的用户数据文件'],
-                    capture_output=True,
-                    timeout=10,
-                    cwd=self.base_dir
-                )
-            except:
-                # 如果清理失败(比如文件本来就不在跟踪中),忽略错误继续
-                pass
+            # 先尝试清理应该被 gitignore 但仍在 Git 跟踪中的目录 (如 data/、runtime/)
+            # 避免老用户因为内置 runtime/python/python.exe 正在运行而在 git pull 时触发文件占用报错
+            self._untrack_ignored_paths()
             
             # 检查是否有未提交的更改
             status_result = subprocess.run(
@@ -448,7 +499,7 @@ class VersionManager:
                     progress_callback(4, 5, '正在更新文件...')
                 
                 # 需要保留的目录和文件
-                preserve_items = ['data', 'system_settings.json', '.backup']
+                preserve_items = ['data', 'runtime', 'system_settings.json', '.backup']
                 
                 # 复制新文件(跳过需要保留的项)
                 for item in os.listdir(source_dir):

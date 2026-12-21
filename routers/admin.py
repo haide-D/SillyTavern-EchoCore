@@ -4,8 +4,20 @@ from typing import Optional, List
 import os
 import shutil
 
-from config import (ELEVENLABS_MODELS, SOVITS_SPLIT_METHODS, init_settings, save_json, load_json,
-                    prepare_elevenlabs_settings_update, SETTINGS_FILE)
+from config import (
+    ELEVENLABS_MODELS,
+    SOVITS_SPLIT_METHODS,
+    init_settings,
+    save_json,
+    load_json,
+    prepare_elevenlabs_settings_update,
+    restore_masked_secrets,
+    sanitize_settings_for_client,
+    resolve_effective_secret,
+    is_masked_secret,
+    SETTINGS_FILE,
+)
+from services.path_security import resolve_safe_subpath, PathSecurityError
 from services.prompt_presets import validate_prompt_presets
 
 from utils_admin.service_manager import ServiceManager
@@ -432,10 +444,30 @@ async def batch_update_selected_audios_emotion(model_name: str, data: dict):
 
 # ==================== 配置管理 ====================
 
+def _resolve_llm_api_key(provided_key: str, api_url: str = "") -> str:
+    """当管理端或前端传回脱敏掩码 Key 时，按匹配 URL 优先从配置中还原真实 LLM API Key。"""
+    key = str(provided_key or "").strip()
+    if not is_masked_secret(key):
+        return key
+    s = init_settings()
+    candidates = [
+        s.get("analysis_engine", {}).get("llm", {}),
+        s.get("phone_call", {}).get("llm", {}),
+    ]
+    clean_url = str(api_url or "").strip().rstrip("/")
+    for cfg in candidates:
+        if clean_url and str(cfg.get("api_url", "")).strip().rstrip("/") == clean_url and cfg.get("api_key"):
+            return str(cfg["api_key"]).strip()
+    for cfg in candidates:
+        if cfg.get("api_key"):
+            return resolve_effective_secret(key, cfg["api_key"])
+    return ""
+
+
 @router.get("/settings")
 async def get_settings():
-    """获取系统配置"""
-    return init_settings()
+    """获取系统配置（安全防护开启时自动脱敏密钥）"""
+    return sanitize_settings_for_client(init_settings(), always_mask_security=False)
 
 @router.post("/settings")
 async def update_settings(settings: dict):
@@ -458,6 +490,8 @@ async def update_settings(settings: dict):
         presets = None
     try:
         current = init_settings()
+        settings = restore_masked_secrets(settings, current)
+        eleven = settings.get('elevenlabs_tts')
         if isinstance(eleven, dict):
             settings = dict(settings)
             settings['elevenlabs_tts'] = prepare_elevenlabs_settings_update(current, eleven)
@@ -491,7 +525,7 @@ async def update_settings(settings: dict):
         
         return {
             "success": True,
-            "settings": current
+            "settings": sanitize_settings_for_client(current, always_mask_security=False)
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"配置保存失败: {str(e)}")
@@ -500,35 +534,27 @@ async def update_settings(settings: dict):
 
 @router.get("/models/{model_name}/audios/stream")
 async def stream_audio(model_name: str, relative_path: str):
-    """流式传输参考音频文件"""
+    """流式传输参考音频文件（严格边界防目录穿越）"""
     settings = init_settings()
     base_dir = settings.get("base_dir")
     
     if not base_dir:
         raise HTTPException(status_code=400, detail="模型目录未配置")
     
-    # 构建完整路径 (relative_path 是相对于 reference_audios 目录的)
-    model_path = os.path.join(base_dir, model_name)
-    ref_audio_dir = os.path.join(model_path, "reference_audios")
-    # 将前端的正斜杠路径转换为系统路径分隔符
-    relative_path = relative_path.replace('/', os.sep)
-    audio_path = os.path.join(ref_audio_dir, relative_path)
-    
-    # 安全验证:确保路径在模型目录内
-    audio_path = os.path.normpath(audio_path)
-    model_path = os.path.normpath(model_path)
-    
-    if not audio_path.startswith(model_path):
+    try:
+        model_path = resolve_safe_subpath(base_dir, model_name, allow_subpaths=False)
+        ref_audio_dir = model_path / "reference_audios"
+        audio_path = resolve_safe_subpath(ref_audio_dir, relative_path, allow_subpaths=True)
+    except PathSecurityError:
         raise HTTPException(status_code=403, detail="非法路径访问")
     
-    # 检查文件是否存在
-    if not os.path.exists(audio_path):
+    if not audio_path.exists() or not audio_path.is_file():
         raise HTTPException(status_code=404, detail="音频文件不存在")
     
-    # 返回音频文件
+    media_type = "audio/mpeg" if audio_path.suffix.lower() == ".mp3" else "audio/wav"
     return FileResponse(
-        audio_path,
-        media_type="audio/wav",
+        str(audio_path),
+        media_type=media_type,
         headers={"Accept-Ranges": "bytes"}
     )
 
@@ -604,7 +630,7 @@ async def restart_service():
 async def get_llm_models(data: dict):
     """通过后端服务代理获取远程 LLM 模型列表 (规避浏览器跨域 CORS 拦截)"""
     api_url = data.get("api_url", "").strip()
-    api_key = data.get("api_key", "").strip()
+    api_key = _resolve_llm_api_key(data.get("api_key", ""), api_url)
     
     if not api_url:
         raise HTTPException(status_code=400, detail="缺少 API 地址")
@@ -619,7 +645,7 @@ async def get_llm_models(data: dict):
 async def test_llm_connection(data: dict):
     """测试 LLM 服务连通性 (规避浏览器跨域 CORS 拦截)"""
     api_url = data.get("api_url", "").strip()
-    api_key = data.get("api_key", "").strip()
+    api_key = _resolve_llm_api_key(data.get("api_key", ""), api_url)
     model = data.get("model", "").strip()
     
     if not api_url:
@@ -637,7 +663,7 @@ async def test_llm_connection(data: dict):
 async def proxy_llm_chat(data: dict):
     """代理转发 LLM 对话请求 (规避浏览器跨域 CORS 拦截)"""
     api_url = data.get("api_url", "").strip()
-    api_key = data.get("api_key", "").strip()
+    api_key = _resolve_llm_api_key(data.get("api_key", ""), api_url)
     model = data.get("model", "gpt-3.5-turbo").strip()
     messages = data.get("messages", [])
     prompt = data.get("prompt", "")

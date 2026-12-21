@@ -1,5 +1,4 @@
 import os
-import re
 import random
 from typing import List, Optional, Dict
 from fastapi import HTTPException
@@ -132,7 +131,7 @@ class EmotionService:
         return sorted(list(emotions))
     
     @staticmethod
-    def select_ref_audio(char_name: str, emotion: str, prompt_lang: Optional[str] = None) -> Optional[Dict[str, str]]:
+    def select_ref_audio(char_name: str, emotion: str, prompt_lang: Optional[str] = None, *, direct=False) -> Optional[Dict[str, str]]:
         """
         根据角色与情绪选择参考音频 (统一参考音频选择器)
         
@@ -144,7 +143,7 @@ class EmotionService:
         Returns:
             参考音频信息 {"path": str, "text": str} 或 None
         """
-        model_target = EmotionService._resolve_model_target(char_name)
+        model_target = char_name if direct else EmotionService._resolve_model_target(char_name)
 
         if model_target.startswith("elevenlabs:"):
             return {"path": model_target, "text": "", "voice_id": model_target.split(":", 1)[1]}

@@ -2,7 +2,18 @@ import os
 import glob
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
-from config import init_settings, load_json, save_json, get_current_dirs, MAPPINGS_FILE, SETTINGS_FILE, _safe_load_for_update
+from config import (
+    DATA_DIR,
+    init_settings,
+    load_json,
+    save_json,
+    get_current_dirs,
+    MAPPINGS_FILE,
+    SETTINGS_FILE,
+    _safe_load_for_update,
+    sanitize_settings_for_client,
+)
+from services.path_security import resolve_safe_subpath, PathSecurityError
 from utils import scan_audio_files
 from schemas import BindRequest, UnbindRequest, CreateModelRequest, StyleRequest
 import json
@@ -39,7 +50,7 @@ class MatchRequest(BaseModel):
 # 定义收藏文件路径 (Legacy JSON path removed)
 
 @router.get("/get_data")
-def get_data():
+def get_data(redact: Optional[bool] = None):
     settings = init_settings()
     base_dir = settings["base_dir"]
     models_data = {}
@@ -98,11 +109,12 @@ def get_data():
     fish_audio_voices = fish_audio_service.get_preset_voices()
 
     from services.elevenlabs_service import elevenlabs_service
+    client_settings = sanitize_settings_for_client(settings, mask_api_keys=redact)
     return { 
         "elevenlabs_voices": elevenlabs_service.voices(),
         "models": models_data, 
         "mappings": mappings, 
-        "settings": settings,
+        "settings": client_settings,
         "minimax_voices": minimax_voices,
         "fish_audio_voices": fish_audio_voices
     }
@@ -149,8 +161,8 @@ def create(req: CreateModelRequest):
     return {"status": "success"}
 @router.post("/save_style")
 def save_style(req: StyleRequest):
-    # 1. 读取现有的系统设置
-    settings = load_json(SETTINGS_FILE)
+    # 1. 保护性读取现有的系统设置
+    settings = _safe_load_for_update(SETTINGS_FILE)
 
     # 2. 更新风格字段
     settings["bubble_style"] = req.style
@@ -164,9 +176,8 @@ def save_style(req: StyleRequest):
 def get_favorites():
     return {"favorites": db.get_all_favorites()}
 
-    # 定义目录常量
-CACHE_DIR = "Cache"
-FAV_AUDIO_DIR = "data/favorites_audio"
+# 定义目录常量（基于绝对 DATA_DIR，避免受工作目录影响）
+FAV_AUDIO_DIR = os.path.join(DATA_DIR, "favorites_audio")
 @router.post("/add_favorite")
 def add_favorite(item: FavoriteItem):
 
@@ -174,18 +185,19 @@ def add_favorite(item: FavoriteItem):
     new_entry["id"] = str(uuid.uuid4())
     new_entry["created_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # === 【安全修改 1】 ===
+    # === 【安全校验】 ===
+    _, cache_dir = get_current_dirs()
     clean_filename = os.path.basename(item.filename) if item.filename else None
 
     if clean_filename:
-        # 确保目标文件夹存在
         os.makedirs(FAV_AUDIO_DIR, exist_ok=True)
-        # 强制限制在 CACHE_DIR 内部
-        source_path = os.path.join(CACHE_DIR, clean_filename)
+        try:
+            source_path = str(resolve_safe_subpath(cache_dir, clean_filename, allow_subpaths=False))
+        except PathSecurityError:
+            source_path = ""
         target_filename = f"fav_{new_entry['id']}_{clean_filename}"
         target_path = os.path.join(FAV_AUDIO_DIR, target_filename)
-        # 检查源文件
-        if os.path.exists(source_path):
+        if source_path and os.path.exists(source_path):
             try:
                 shutil.copy2(source_path, target_path)
                 print(f"✅ [收藏] 音频已备份: {target_path}")
@@ -195,7 +207,7 @@ def add_favorite(item: FavoriteItem):
             except Exception as e:
                 print(f"⚠️ [收藏] 备份失败: {e}")
         else:
-            print(f"⚠️ [收藏] 源文件 {source_path} 未找到，仅保存文本记录。")
+            print(f"⚠️ [收藏] 源文件 {source_path or clean_filename} 未找到，仅保存文本记录。")
 
     db.add_favorite(new_entry)
     return {"status": "success", "id": new_entry["id"]}
@@ -208,18 +220,15 @@ def delete_favorite(req: DeleteFavRequest):
         if not filename_to_del and target_fav.get("audio_url", "").startswith("/favorites/"):
             filename_to_del = target_fav["audio_url"].replace("/favorites/", "")
         if filename_to_del:
-            # === 【安全修改 2：防止越狱删除】 ===
-            safe_filename = os.path.basename(filename_to_del)
-            abs_base_dir = os.path.abspath(FAV_AUDIO_DIR)
-            abs_target_path = os.path.abspath(os.path.join(FAV_AUDIO_DIR, safe_filename))
-            if abs_target_path.startswith(abs_base_dir) and os.path.exists(abs_target_path) and os.path.isfile(abs_target_path):
-                try:
-                    os.remove(abs_target_path)
-                    print(f"🗑️ [删除] 已清理物理文件: {abs_target_path}")
-                except Exception as e:
-                    print(f"⚠️ [删除] 文件删除失败: {e}")
-            else:
-                print(f"🚫 [安全拦截] 试图删除非收藏目录文件或文件不存在: {abs_target_path}")
+            try:
+                target_path = resolve_safe_subpath(FAV_AUDIO_DIR, filename_to_del, allow_subpaths=False)
+                if target_path.exists() and target_path.is_file():
+                    target_path.unlink()
+                    print(f"🗑️ [删除] 已清理物理文件: {target_path}")
+            except PathSecurityError as e:
+                print(f"🚫 [安全拦截] 试图删除非收藏目录文件: {e}")
+            except Exception as e:
+                print(f"⚠️ [删除] 文件删除失败: {e}")
         
         db.delete_favorite(req.id)
 
@@ -241,16 +250,13 @@ def download_favorite(filename: str, custom_filename: Optional[str] = None):
     - 设置 Content-Disposition: attachment (触发下载)
     - 支持自定义下载文件名
     """
-    # 安全检查:只允许文件名,不允许路径遍历
-    safe_filename = os.path.basename(filename)
-    file_path = os.path.join(FAV_AUDIO_DIR, safe_filename)
-    
-    # 验证文件存在且在正确的目录中
-    abs_base_dir = os.path.abspath(FAV_AUDIO_DIR)
-    abs_file_path = os.path.abspath(file_path)
-    
-    if not abs_file_path.startswith(abs_base_dir):
+    try:
+        resolved_path = resolve_safe_subpath(FAV_AUDIO_DIR, filename, allow_subpaths=False)
+    except PathSecurityError:
         return {"status": "error", "msg": "Invalid file path"}
+
+    abs_file_path = str(resolved_path)
+    safe_filename = resolved_path.name
     
     if not os.path.exists(abs_file_path):
         return {"status": "error", "msg": "File not found"}

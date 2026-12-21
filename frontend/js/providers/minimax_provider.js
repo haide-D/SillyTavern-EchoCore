@@ -25,7 +25,7 @@ export class MiniMaxProvider extends BaseTTSProvider {
             
             const mappings = (window.TTS_State && window.TTS_State.CACHE) ? window.TTS_State.CACHE.mappings : {};
             let voiceId = this.config.voice_id || 'female-shaonv';
-            const mapped = mappings[charName];
+            const mapped = task.voiceOverride || mappings[charName];
             if (mapped && (mapped.startsWith('minimax:') || mapped.startsWith('minimax_'))) {
                 voiceId = mapped.startsWith('minimax:') ? mapped.slice(8) : mapped.slice(8);
             }
@@ -54,7 +54,7 @@ export class MiniMaxProvider extends BaseTTSProvider {
         const mappings = (window.TTS_State && window.TTS_State.CACHE) ? window.TTS_State.CACHE.mappings : {};
         
         let voiceId = this.config.voice_id || 'female-shaonv';
-        const mapped = mappings[charName];
+        const mapped = task.voiceOverride || mappings[charName];
         if (mapped && (mapped.startsWith('minimax:') || mapped.startsWith('minimax_'))) {
             voiceId = mapped.startsWith('minimax:') ? mapped.slice(8) : mapped.slice(8);
         }

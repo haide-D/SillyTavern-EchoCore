@@ -465,7 +465,22 @@ async def get_latest_auto_call(char_name: str):
 
 @router.websocket("/ws/phone_call/{char_name}")
 async def websocket_phone_call(websocket: WebSocket, char_name: str):
-    """WebSocket 实时推送连接"""
+    """WebSocket 实时推送连接（支持安全鉴权校验）"""
+    from config import get_security_settings, verify_auth_token
+
+    sec = get_security_settings()
+    if sec["enabled"] or sec["admin_password"] or sec["api_token"]:
+        token = websocket.query_params.get("token", "").strip()
+        if not token:
+            auth_header = websocket.headers.get("authorization", "")
+            if auth_header.lower().startswith("bearer "):
+                token = auth_header[7:].strip()
+        if not token:
+            token = websocket.headers.get("x-api-token", "").strip()
+        if not verify_auth_token(token):
+            await websocket.close(code=4401, reason="Unauthorized")
+            return
+
     await websocket.accept()
     await NotificationService.register_connection(char_name, websocket)
 

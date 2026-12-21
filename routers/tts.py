@@ -1,15 +1,25 @@
 import os
-import hashlib
+from services.synthesis import PROVIDER_ALIASES, split_voice, synthesize_cloud, cached_sovits
 import httpx
 from services.local_http import model_trust_env
 from services.sovits_paths import map_sovits_audio_params
+from services.path_security import resolve_safe_subpath, PathSecurityError
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from typing import Optional, Union, List
 from pydantic import BaseModel
 
-from config import SOVITS_SPLIT_METHODS, init_settings, get_current_dirs, get_sovits_host, apply_text_replacements
+from config import (
+    SOVITS_SPLIT_METHODS,
+    init_settings,
+    get_current_dirs,
+    get_sovits_host,
+    apply_text_replacements,
+    resolve_effective_secret,
+    _safe_load_for_update,
+)
 from utils import maintain_cache_size
+
 
 router = APIRouter()
 from routers.elevenlabs import router as elevenlabs_router
@@ -25,8 +35,12 @@ class TTSRequest(BaseModel):
     prompt_lang: str
     prompt_text: str = ""
     
-    # 情绪参数(用于缓存策略)
+    # 情绪与声线身份参数(用于缓存隔离与原子切模)
     emotion: Optional[str] = "default"
+    model_name: Optional[str] = None
+    speaker: Optional[str] = None
+    gpt_path: Optional[str] = None
+    sovits_path: Optional[str] = None
     
     # 可选参数(带默认值)
     aux_ref_audio_paths: Optional[List[str]] = None
@@ -116,7 +130,9 @@ class MiniMaxPreviewRequest(BaseModel):
 async def test_minimax(req: MiniMaxTestRequest):
     """测试 MiniMax API Key 与 Group ID 连通性"""
     from services.minimax_service import minimax_service
-    return await minimax_service.test_credentials(req.api_key, req.group_id, req.api_url)
+    stored_key = init_settings().get("minimax_tts", {}).get("api_key", "")
+    effective_key = resolve_effective_secret(req.api_key, stored_key)
+    return await minimax_service.test_credentials(effective_key, req.group_id, req.api_url)
 
 
 @router.get("/tts/minimax/voices")
@@ -132,8 +148,8 @@ def get_minimax_voices():
 @router.post("/tts/minimax/voices")
 def add_minimax_voice(voice: MiniMaxVoiceItem):
     """添加或更新 MiniMax 自定义音色"""
-    from config import load_json, save_json, SETTINGS_FILE, init_settings
-    settings = load_json(SETTINGS_FILE)
+    from config import save_json, SETTINGS_FILE, init_settings
+    settings = _safe_load_for_update(SETTINGS_FILE)
     if "minimax_tts" not in settings:
         settings["minimax_tts"] = {}
     if "custom_voices" not in settings["minimax_tts"]:
@@ -170,8 +186,8 @@ def add_minimax_voice(voice: MiniMaxVoiceItem):
 @router.delete("/tts/minimax/voices/{voice_id}")
 def delete_minimax_voice(voice_id: str):
     """删除 MiniMax 自定义音色"""
-    from config import load_json, save_json, SETTINGS_FILE, init_settings
-    settings = load_json(SETTINGS_FILE)
+    from config import save_json, SETTINGS_FILE, init_settings
+    settings = _safe_load_for_update(SETTINGS_FILE)
     clean_id = voice_id.strip()
     if clean_id.startswith("minimax:"):
         clean_id = clean_id[len("minimax:"):].strip()
@@ -241,7 +257,9 @@ class FishAudioSyncRequest(BaseModel):
 async def test_fish_audio(req: FishAudioTestRequest):
     """测试 Fish.audio API Key 连通性"""
     from services.fish_audio_service import fish_audio_service
-    return await fish_audio_service.test_credentials(req.api_key, req.api_url, req.model)
+    stored_key = init_settings().get("fish_audio_tts", {}).get("api_key", "")
+    effective_key = resolve_effective_secret(req.api_key, stored_key)
+    return await fish_audio_service.test_credentials(effective_key, req.api_url, req.model)
 
 
 @router.get("/tts/fish_audio/voices")
@@ -259,7 +277,9 @@ async def sync_fish_audio_remote_voices(req: FishAudioSyncRequest):
     """从 Fish.audio 官方一键同步当前账号创建与收藏的音色"""
     from services.fish_audio_service import fish_audio_service
     try:
-        result = await fish_audio_service.sync_remote_voices(req.api_key)
+        stored_key = init_settings().get("fish_audio_tts", {}).get("api_key", "")
+        effective_key = resolve_effective_secret(req.api_key or "", stored_key) if req.api_key is not None else None
+        result = await fish_audio_service.sync_remote_voices(effective_key)
         return result
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -268,8 +288,8 @@ async def sync_fish_audio_remote_voices(req: FishAudioSyncRequest):
 @router.post("/tts/fish_audio/voices")
 def add_fish_audio_voice(voice: FishAudioVoiceItem):
     """添加或更新 Fish.audio 自定义音色"""
-    from config import load_json, save_json, SETTINGS_FILE, init_settings
-    settings = load_json(SETTINGS_FILE)
+    from config import save_json, SETTINGS_FILE, init_settings
+    settings = _safe_load_for_update(SETTINGS_FILE)
     if "fish_audio_tts" not in settings:
         settings["fish_audio_tts"] = {}
     if "custom_voices" not in settings["fish_audio_tts"]:
@@ -314,8 +334,8 @@ def add_fish_audio_voice(voice: FishAudioVoiceItem):
 @router.delete("/tts/fish_audio/voices/{voice_id}")
 def delete_fish_audio_voice(voice_id: str, name: Optional[str] = None):
     """删除 Fish.audio 自定义音色 (支持按 ID 或按 ID+名称精准删除)"""
-    from config import load_json, save_json, SETTINGS_FILE, init_settings
-    settings = load_json(SETTINGS_FILE)
+    from config import save_json, SETTINGS_FILE, init_settings
+    settings = _safe_load_for_update(SETTINGS_FILE)
     clean_id = voice_id.strip()
     if clean_id.startswith("fish:"):
         clean_id = clean_id[len("fish:"):].strip()
@@ -379,10 +399,12 @@ async def tts_proxy(
     check_only: Optional[str] = None,
     provider: Optional[str] = None,
     voice_id: Optional[str] = None,
-    force_regenerate: bool = False
+    force_regenerate: bool = False,
+    model_name: Optional[str] = None,
+    speaker: Optional[str] = None,
+    gpt_path: Optional[str] = None,
+    sovits_path: Optional[str] = None,
 ):
-    from services.model_weight_service import model_weight_service
-    
     # 执行 TTS 文本发音纠正与敏感/多音字替换
     text = apply_text_replacements(text)
 
@@ -390,357 +412,117 @@ async def tts_proxy(
     actual_speed = speed_factor if speed_factor is not None else (speed if speed is not None else 1.0)
     actual_emotion = emotion or "default"
 
-    # ========== 识别是否为 MiniMax 云端供应商 ==========
-    is_minimax = (
-        (provider and provider.lower() in ("minimax", "minimax_tts")) or
-        (ref_audio_path and (ref_audio_path.startswith("minimax:") or ref_audio_path.startswith("minimax_")))
-    )
-
-    if is_minimax:
-        from services.minimax_service import minimax_service
-        
-        target_voice_id = voice_id
-        if not target_voice_id and ref_audio_path:
-            if ref_audio_path.startswith("minimax:"):
-                target_voice_id = ref_audio_path[len("minimax:"):].strip()
-            elif ref_audio_path.startswith("minimax_"):
-                target_voice_id = ref_audio_path[len("minimax_"):].strip()
-        
-        # 检查仅预检缓存
-        if check_only == "true":
-            cached, filename, _ = minimax_service.check_cache(
-                text=text,
-                voice_id=target_voice_id or "female-shaonv",
-                emotion=actual_emotion,
-                speed=actual_speed
-            )
-            return {
-                "cached": cached,
-                "filename": filename
-            }
-
+    inferred, target = split_voice(ref_audio_path)
+    selected = PROVIDER_ALIASES.get((provider or "").lower(), inferred)
+    if selected in ("minimax", "elevenlabs", "fish_audio", "edge_tts"):
         try:
-            result = await minimax_service.generate_audio(
-                text=text,
-                voice_id=target_voice_id,
-                emotion=actual_emotion,
-                speed=actual_speed,
-                force_regenerate=force_regenerate
-            )
-            custom_headers = {
-                "X-Audio-Filename": result["filename"],
-                "Access-Control-Expose-Headers": "X-Audio-Filename"
-            }
-            return FileResponse(result["file_path"], media_type="audio/wav", headers=custom_headers)
-        except Exception as mm_err:
-            print(f"[TTS Proxy] ❌ MiniMax 语音生成失败: {mm_err}")
-            raise HTTPException(status_code=500, detail=f"MiniMax 语音生成失败: {str(mm_err)}")
+            result = await synthesize_cloud(
+                selected, text, voice_id or (target if inferred == selected else None),
+                actual_emotion, actual_speed, check_only=check_only == "true", force=force_regenerate)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503 if selected == "edge_tts" else 502, f"{selected} 合成失败: {exc}") from exc
+        return _audio_response(result, check_only)
 
-    if provider == "elevenlabs" or ref_audio_path.startswith("elevenlabs:"):
-        from services.elevenlabs_service import elevenlabs_service
-        target_voice = voice_id or ref_audio_path.removeprefix("elevenlabs:")
-        try:
-            if check_only == "true":
-                cached, filename, _ = elevenlabs_service.check_cache(text, target_voice, emotion, actual_speed)
-                return {"cached": cached, "filename": filename}
-            result = await elevenlabs_service.generate_audio(text, target_voice, emotion, actual_speed, force_regenerate)
-            return FileResponse(result["file_path"], media_type="audio/wav", filename=result["filename"],
-                headers={"X-Audio-Filename": result["filename"], "Access-Control-Expose-Headers": "X-Audio-Filename"})
-        except ValueError as error:
-            raise HTTPException(400, str(error)) from error
-        except RuntimeError as error:
-            raise HTTPException(502, str(error)) from error
+    params = dict(text=text, text_lang=text_lang, ref_audio_path=ref_audio_path,
+                  prompt_text=prompt_text, prompt_lang=prompt_lang, speed=actual_speed,
+                  speed_factor=actual_speed, streaming_mode="false")
+    method = init_settings().get("sovits_text_split_method")
+    if method in SOVITS_SPLIT_METHODS:
+        params["text_split_method"] = method
+    return await _sovits_proxy(params, model_name, speaker, gpt_path, sovits_path,
+                               actual_emotion, check_only, force_regenerate, validate=True)
 
-    # ========== 识别是否为 Fish.audio 云端供应商 ==========
-    is_fish_audio = (
-        (provider and provider.lower() in ("fish", "fish_audio", "fish_audio_tts")) or
-        (ref_audio_path and (ref_audio_path.startswith("fish:") or ref_audio_path.startswith("fish_audio:")))
-    )
 
-    if is_fish_audio:
-        from services.fish_audio_service import fish_audio_service
+def _audio_response(result, check_only):
+    if check_only == "true":
+        return {"cached": result["cached"], "filename": result["filename"]}
+    media = "audio/mpeg" if result["filename"].endswith(".mp3") else "audio/wav"
+    return FileResponse(result["file_path"], media_type=media, headers={
+        "X-Audio-Filename": result["filename"], "Access-Control-Expose-Headers": "X-Audio-Filename",
+    })
 
-        target_voice_id = voice_id
-        if not target_voice_id and ref_audio_path:
-            if ref_audio_path.startswith("fish:"):
-                target_voice_id = ref_audio_path[len("fish:"):].strip()
-            elif ref_audio_path.startswith("fish_audio:"):
-                target_voice_id = ref_audio_path[len("fish_audio:"):].strip()
 
-        # 检查仅预检缓存
-        if check_only == "true":
-            cached, filename, _ = fish_audio_service.check_cache(
-                text=text,
-                emotion=emotion or "default",
-                voice_id=target_voice_id or "",
-                speed=actual_speed
-            )
-            return {
-                "cached": cached,
-                "filename": filename
-            }
+async def _sovits_proxy(params, model, speaker, gpt, sovits, emotion, check_only, force=False, validate=False):
+    from services.model_weight_service import model_weight_service
+    from validation_utils import validate_tts_request
 
-        try:
-            result = await fish_audio_service.generate_audio(
-                text=text,
-                emotion=emotion or "default",
-                voice_id=target_voice_id,
-                speed=actual_speed,
-                force_regenerate=force_regenerate
-            )
-            custom_headers = {
-                "X-Audio-Filename": result["filename"],
-                "Access-Control-Expose-Headers": "X-Audio-Filename"
-            }
-            return FileResponse(result["file_path"], media_type="audio/wav", headers=custom_headers)
-        except Exception as fa_err:
-            print(f"[TTS Proxy] ❌ Fish.audio 语音生成失败: {fa_err}")
-            raise HTTPException(status_code=500, detail=f"Fish.audio 语音生成失败: {str(fa_err)}")
-
-    # ========== GPT-SoVITS 本地模型流程 ==========
     _, cache_dir = get_current_dirs()
+    host = get_sovits_host()
+    identity = dict(params, model=model, speaker=speaker, gpt_path=gpt, sovits_path=sovits, emotion=emotion)
 
-    try:
-        method = init_settings().get("sovits_text_split_method")
-        if method not in SOVITS_SPLIT_METHODS:
-            method = None
-        # 沿用服务端默认值时保留原缓存键，显式选择时隔离各切割方式。
-        split_tag = f"_{method}" if method else ""
-        speed_tag = f"_sp{actual_speed}" if actual_speed != 1.0 else ""
-        new_key = f"{text}_{actual_emotion}_{text_lang}_{prompt_lang}{speed_tag}{split_tag}"
-        new_hash = hashlib.md5(new_key.encode('utf-8')).hexdigest()
-        new_filename = f"{new_hash}.wav"
-        new_cache_path = os.path.join(cache_dir, new_filename)
-        
-        # 旧缓存Key: 包含音频路径 (用于兼容旧数据)
-        old_key = f"{text}_{ref_audio_path}_{prompt_text}_{text_lang}_{prompt_lang}{speed_tag}{split_tag}"
-        old_hash = hashlib.md5(old_key.encode('utf-8')).hexdigest()
-        old_filename = f"{old_hash}.wav"
-        old_cache_path = os.path.join(cache_dir, old_filename)
-
-        # 响应头
-        custom_headers = {
-            "X-Audio-Filename": new_filename,
-            "Access-Control-Expose-Headers": "X-Audio-Filename"
-        }
-
-        # 检查缓存是否存在 (不需要锁)
-        if check_only == "true":
-            # 优先检查新缓存,回退检查旧缓存
-            cached = os.path.exists(new_cache_path) or os.path.exists(old_cache_path)
-            return {
-                "cached": cached,
-                "filename": new_filename
-            }
-
-        # 优先查找新缓存 (不需要锁)
-        if not force_regenerate and os.path.exists(new_cache_path):
-            return FileResponse(new_cache_path, media_type="audio/wav", headers=custom_headers)
-
-        # 回退查找旧缓存 (不需要锁)
-        if not force_regenerate and os.path.exists(old_cache_path):
-            # 找到旧缓存,复制到新Key (逐步迁移)
-            try:
-                import shutil
-                shutil.copy2(old_cache_path, new_cache_path)
-                print(f"[Cache Migration] {old_filename} -> {new_filename}")
-            except Exception as e:
-                print(f"[Cache Migration Failed] {e}")
-            return FileResponse(old_cache_path, media_type="audio/wav", headers=custom_headers)
-
-        # ========== 缓存未命中,需要生成,获取锁 ==========
-        async with model_weight_service.acquire_lock(f"tts_proxy_{emotion}"):
-            from validation_utils import validate_tts_request
-            
-            try:
-                validate_tts_request(
-                    text=text,
-                    text_lang=text_lang,
-                    ref_audio_path=ref_audio_path,
-                    prompt_lang=prompt_lang,
-                    sovits_host=get_sovits_host()
-                )
-            except HTTPException:
-                # 验证失败时直接抛出,让 FastAPI 处理
-                raise
-
+    async def render():
+        if validate:
+            validate_tts_request(text=params["text"], text_lang=params["text_lang"],
+                                 ref_audio_path=params["ref_audio_path"], prompt_lang=params["prompt_lang"],
+                                 sovits_host=host)
+        async with model_weight_service.acquire_lock(f"tts_proxy_{model or speaker or emotion}"):
+            weights = {"gpt_path": gpt, "sovits_path": sovits}
+            if not gpt and not sovits and model and not params.get("ref_audio_path"):
+                config = model_weight_service.get_model_config(model) or {}
+                weights = {key: config.get(key) for key in weights}
+            if any(weights.values()):
+                switched = await model_weight_service.ensure_weights(**weights)
+                if not switched["success"]:
+                    raise HTTPException(503, f"模型权重切换失败: {switched['message']}")
             maintain_cache_size(cache_dir)
-
-            # 转发请求给 SoVITS (非流式)
-            url = f"{get_sovits_host()}/tts"
-            params = {
-                "text": text,
-                "text_lang": text_lang,
-                "ref_audio_path": ref_audio_path,
-                "prompt_text": prompt_text,
-                "prompt_lang": prompt_lang,
-                "speed": actual_speed,
-                "speed_factor": actual_speed,
-                "streaming_mode": "false" # 明确关闭流式
-            }
-
-            if method:
-                params["text_split_method"] = method
-
+            url = f"{host}/tts"
             try:
                 async with httpx.AsyncClient(timeout=120.0, trust_env=model_trust_env(url)) as client:
-                    r = await client.get(url, params=map_sovits_audio_params(params))
-            except (httpx.ConnectError, httpx.RequestError):
-                raise HTTPException(status_code=503, detail="无法连接到 SoVITS 服务，请检查 9880 端口")
+                    response = await client.get(url, params=map_sovits_audio_params(params))
+            except httpx.RequestError as exc:
+                raise HTTPException(503, "无法连接到 SoVITS 服务，请检查 9880 端口") from exc
+            if response.status_code != 200:
+                raise HTTPException(500, f"SoVITS Error: {response.status_code} - {response.text[:1000]}")
+            return response.content
 
-            if r.status_code != 200:
-                raise HTTPException(status_code=500, detail=f"SoVITS Error: {r.status_code} - {r.text[:1000]}")
+    result = await cached_sovits(cache_dir, identity, render, check_only=check_only == "true", force=force)
+    return _audio_response(result, check_only)
 
-            # 保存到新缓存路径
-            temp_path = new_cache_path + ".tmp"
 
-            try:
-                with open(temp_path, "wb") as f:
-                    f.write(r.content)
-
-                if os.path.exists(new_cache_path):
-                    os.remove(new_cache_path)
-                os.rename(temp_path, new_cache_path)
-
-            except Exception as e:
-                print(f"文件保存错误: {e}")
-                if os.path.exists(temp_path):
-                    os.remove(temp_path)
-                raise HTTPException(status_code=500, detail="Failed to save audio file")
-
-        # 新生成文件返回时,也带上 headers (锁已释放)
-        return FileResponse(new_cache_path, media_type="audio/wav", headers=custom_headers)
-
-    except HTTPException as he:
-        raise he
-    except Exception as e:
-        print(f"General TTS Error: {e}")
-        raise HTTPException(status_code=500, detail="TTS Server Internal Error")
-# [添加到 routers/tts.py 末尾]
-
-@router.get("/delete_cache")
-def delete_cache(filename: str):
-    """
-    直接根据文件名删除缓存。
-    前端从 audio url 中提取文件名传过来即可。
-    """
+def _delete_cache_file(filename: str):
+    """安全删除单个缓存文件（防止路径穿越与空文件名）。"""
     _, cache_dir = get_current_dirs()
+    try:
+        target_path = resolve_safe_subpath(cache_dir, filename, allow_subpaths=False)
+    except PathSecurityError as exc:
+        raise HTTPException(status_code=400, detail=f"非法缓存文件名: {exc}") from exc
 
-    # 安全措施：只允许删除文件名，不允许带路径（防止删错系统文件）
-    safe_filename = os.path.basename(filename)
-    target_path = os.path.join(cache_dir, safe_filename)
-
-    if os.path.exists(target_path):
+    safe_filename = target_path.name
+    if target_path.exists() and target_path.is_file():
         try:
-            os.remove(target_path)
+            target_path.unlink()
             return {"status": "success", "msg": f"Deleted {safe_filename}"}
         except PermissionError:
             print(f"Warning: File {safe_filename} is in use and cannot be deleted.")
             return {"status": "success", "msg": "File in use, skipped deletion"}
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
-    else:
-        # 如果文件本来就不在（可能已经被删了），也算成功，方便前端继续跑生成逻辑
-        return {"status": "success", "msg": "File not found (already deleted?)"}
+    return {"status": "success", "msg": "File not found (already deleted?)"}
+
+
+@router.get("/delete_cache")
+def delete_cache_get(filename: str):
+    """兼容旧客户端的 GET 缓存删除端点（推荐迁移至 DELETE /delete_cache）。"""
+    return _delete_cache_file(filename)
+
+
+@router.delete("/delete_cache")
+@router.post("/delete_cache")
+def delete_cache(filename: str):
+    """标准缓存删除端点。"""
+    return _delete_cache_file(filename)
 
 
 @router.post("/tts_proxy_v2")
 async def tts_proxy_v2(req: TTSRequest, check_only: Optional[str] = None):
     """
-    TTS代理接口 V2 - 支持完整GPT-SoVITS参数
-    
-    Args:
-        req: TTS请求参数
-        check_only: 仅检查缓存是否存在
-    
-    Returns:
-        音频文件或缓存状态
+    TTS代理接口 V2 - 支持完整GPT-SoVITS参数（含声线缓存隔离与并发模型锁）
     """
-    _, cache_dir = get_current_dirs()
-
-    # 执行 TTS 文本发音纠正与敏感/多音字替换
-    req.text = apply_text_replacements(req.text)
-
-    try:
-        # 新缓存Key: 基于emotion,不包含具体音频路径
-        # 包含影响音频质量的参数
-        new_key = f"{req.text}_{req.emotion}_{req.text_lang}_{req.prompt_lang}_{req.speed_factor}_{req.temperature}"
-        new_hash = hashlib.md5(new_key.encode('utf-8')).hexdigest()
-        new_filename = f"{new_hash}.wav"
-        new_cache_path = os.path.join(cache_dir, new_filename)
-        
-        # 旧缓存Key: 包含音频路径 (用于兼容旧数据)
-        old_key = f"{req.text}_{req.ref_audio_path}_{req.prompt_text}_{req.text_lang}_{req.prompt_lang}_{req.speed_factor}_{req.temperature}"
-        old_hash = hashlib.md5(old_key.encode('utf-8')).hexdigest()
-        old_filename = f"{old_hash}.wav"
-        old_cache_path = os.path.join(cache_dir, old_filename)
-
-        custom_headers = {
-            "X-Audio-Filename": new_filename,
-            "Access-Control-Expose-Headers": "X-Audio-Filename"
-        }
-
-        # 检查缓存是否存在
-        if check_only == "true":
-            # 优先检查新缓存,回退检查旧缓存
-            cached = os.path.exists(new_cache_path) or os.path.exists(old_cache_path)
-            return {
-                "cached": cached,
-                "filename": new_filename
-            }
-
-        # 优先查找新缓存
-        if os.path.exists(new_cache_path):
-            return FileResponse(new_cache_path, media_type="audio/wav", headers=custom_headers)
-        
-        # 回退查找旧缓存
-        if os.path.exists(old_cache_path):
-            # 找到旧缓存,复制到新Key (逐步迁移)
-            try:
-                import shutil
-                shutil.copy2(old_cache_path, new_cache_path)
-                print(f"[Cache Migration V2] {old_filename} -> {new_filename}")
-            except Exception as e:
-                print(f"[Cache Migration V2 Failed] {e}")
-            return FileResponse(old_cache_path, media_type="audio/wav", headers=custom_headers)
-
-        maintain_cache_size(cache_dir)
-
-        # 构建完整参数
-        url = f"{get_sovits_host()}/tts"
-        params = req.dict(exclude_none=True)  # 自动排除None值
-        params["streaming_mode"] = False  # 强制非流式
-
-        try:
-            async with httpx.AsyncClient(timeout=120.0, trust_env=model_trust_env(url)) as client:
-                r = await client.get(url, params=map_sovits_audio_params(params))
-        except httpx.RequestError:
-            raise HTTPException(status_code=503, detail="无法连接到 SoVITS 服务,请检查 9880 端口")
-
-        if r.status_code != 200:
-            raise HTTPException(status_code=500, detail=f"SoVITS Error: {r.status_code} - {r.text[:1000]}")
-
-        # 保存到新缓存路径
-        temp_path = new_cache_path + ".tmp"
-
-        try:
-            with open(temp_path, "wb") as f:
-                f.write(r.content)
-
-            if os.path.exists(new_cache_path):
-                os.remove(new_cache_path)
-            os.rename(temp_path, new_cache_path)
-
-        except Exception as e:
-            print(f"文件保存错误: {e}")
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-            raise HTTPException(status_code=500, detail="Failed to save audio file")
-
-        return FileResponse(new_cache_path, media_type="audio/wav", headers=custom_headers)
-
-    except HTTPException as he:
-        raise he
-    except Exception as e:
-        print(f"General TTS Error: {e}")
-        raise HTTPException(status_code=500, detail="TTS Server Internal Error")
+    dump = getattr(req, "model_dump", req.dict)
+    params = dump(exclude_none=True, exclude={"model_name", "speaker", "gpt_path", "sovits_path", "emotion"})
+    params["text"] = apply_text_replacements(req.text)
+    params["streaming_mode"] = False
+    return await _sovits_proxy(params, req.model_name, req.speaker, req.gpt_path, req.sovits_path,
+                               req.emotion, check_only)

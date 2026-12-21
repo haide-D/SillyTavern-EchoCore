@@ -55,14 +55,17 @@ export const WebSocketManager = {
 
         this.currentCharName = charName;
 
-        // 获取 API Host 并智能构造 WebSocket URL
+        // 获取 API Host 并智能构造 WebSocket URL（自动附带鉴权 Token）
         const apiHost = this.getApiHost();
         const isHttps = /^https:/i.test(apiHost);
         const wsProto = isHttps ? 'wss:' : 'ws:';
         const cleanHost = apiHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-        const wsUrl = `${wsProto}//${cleanHost}/api/ws/phone_call/${encodeURIComponent(charName)}`;
+        const token = this.getAuthToken();
+        const baseWsUrl = `${wsProto}//${cleanHost}/api/ws/phone_call/${encodeURIComponent(charName)}`;
+        const wsUrl = token ? `${baseWsUrl}?token=${encodeURIComponent(token)}` : baseWsUrl;
+        const safeLogUrl = token ? `${baseWsUrl}?token=***` : baseWsUrl;
 
-        console.log(`[WebSocketManager] 🔌 正在连接: ${wsUrl}`);
+        console.log(`[WebSocketManager] 🔌 正在连接: ${safeLogUrl}`);
 
         try {
             this.ws = new WebSocket(wsUrl);
@@ -79,7 +82,7 @@ export const WebSocketManager = {
 
             this.ws.onerror = (error) => {
                 console.error('[WebSocketManager] ❌ WebSocket 错误:');
-                console.error('  - URL:', wsUrl);
+                console.error('  - URL:', safeLogUrl);
                 console.error('  - ReadyState:', this.ws?.readyState);
                 console.error('  - Error:', error);
             };
@@ -90,6 +93,10 @@ export const WebSocketManager = {
                 console.log('  - Reason:', event.reason || '(无原因)');
                 console.log('  - Clean:', event.wasClean);
                 this.stopHeartbeat();
+                if (event.code === 4401) {
+                    console.warn('[WebSocketManager] 🔒 WebSocket 鉴权失败，停止自动重连，请核对 API Token');
+                    return;
+                }
                 this.scheduleReconnect();
             };
 
@@ -215,6 +222,27 @@ export const WebSocketManager = {
 
         const urls = resolveBackendUrls(savedConfig);
         return urls.httpUrl;
+    },
+
+    /**
+     * 获取当前配置的 API Token（用于 WebSocket 握手鉴权）
+     */
+    getAuthToken() {
+        if (window.TTS_API && window.TTS_API.apiToken) {
+            return String(window.TTS_API.apiToken).trim();
+        }
+        if (window.TTS_Utils && typeof window.TTS_Utils.getLatestRemoteConfig === 'function') {
+            const cfg = window.TTS_Utils.getLatestRemoteConfig();
+            if (cfg && cfg.token) return String(cfg.token).trim();
+        }
+        try {
+            const raw = localStorage.getItem('tts_plugin_remote_config');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.token) return String(parsed.token).trim();
+            }
+        } catch (e) { }
+        return '';
     }
 };
 

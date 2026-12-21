@@ -1,6 +1,16 @@
 // static/js/events.js
+import { bubbleVoices } from './card_voices.js';
+import { routeVoice, SoundStage } from './sound_stage.js';
 let currentAudio = null;
 let finishCurrentAudio = null;
+// A pending SDK request must yield when playback is stopped or replaced, even
+// before the first audio element exists.
+let pendingSpeech = null;
+export function reserveSpeech(controller) {
+    pendingSpeech?.abort();
+    pendingSpeech = controller;
+    return () => { if (pendingSpeech === controller) pendingSpeech = null; };
+}
 const BUBBLE_LONG_PRESS_MS = 550;
 const BUBBLE_LONG_PRESS_MOVE_PX = 12;
 
@@ -56,12 +66,13 @@ export const TTS_Events = {
 
     init() {
         this.bindClickEvents();
-        this.bindMessageEvents();
         this.bindMenuEvents();
         console.log("✅[Events] 事件监听器已加载");
     },
 
     stopAudio() {
+        pendingSpeech?.abort();
+        pendingSpeech = null;
         if (currentAudio) currentAudio.pause();
         if (finishCurrentAudio) finishCurrentAudio(false);
         currentAudio = null;
@@ -76,7 +87,8 @@ export const TTS_Events = {
         if (audio) audio.play().catch(() => finish?.(false));
     },
 
-    playAudio(key, audioUrl, { signal, managed = false } = {}) {
+    playAudio(key, audioUrl, { signal, managed = false, mix, seconds = 0, onTime, rate = 1 } = {}) {
+        if (!audioUrl || signal?.aborted) return Promise.resolve(false);
         if (!managed) window.TTS_Reading?.stop();
         this.stopAudio();
 
@@ -96,11 +108,21 @@ export const TTS_Events = {
             });
         };
 
-        if (!audioUrl || signal?.aborted) return Promise.resolve(false);
         const audio = new Audio(audioUrl);
+        const disconnect = routeVoice(audio, mix);
+        SoundStage.duck(true);
+        if (seconds > 0) audio.currentTime = seconds;
+        audio.playbackRate = rate;
+        let last = -1;
+        if (onTime) audio.ontimeupdate = () => {
+            const now = Math.floor(audio.currentTime);
+            if (now !== last) onTime(last = now);
+        };
         currentAudio = audio;
 
         setAnim(true);
+        window.TTS_BGM?.setDucking?.(true);
+        this.emit('audio_playback_start', { key, audioUrl });
 
         return new Promise(resolve => {
             let settled = false;
@@ -108,14 +130,19 @@ export const TTS_Events = {
             const finish = success => {
                 if (settled) return;
                 settled = true;
+                disconnect?.();
+                SoundStage.duck(false);
                 audio.onended = null;
                 audio.onerror = null;
+                audio.ontimeupdate = null;
                 signal?.removeEventListener('abort', abort);
                 setAnim(false);
                 if (currentAudio === audio) {
                     currentAudio = null;
                     finishCurrentAudio = null;
+                    window.TTS_BGM?.setDucking?.(false);
                 }
+                this.emit('audio_playback_end', { key, audioUrl, completed: Boolean(success) });
                 resolve(success);
             };
             finishCurrentAudio = finish;
@@ -212,144 +239,49 @@ export const TTS_Events = {
 
     bindClickEvents() {
         this.bindBubbleMenuGestures($(document));
-        $(document).on('click', '.voice-bubble', (e) => {
-            if (this.consumeBubbleLongPressClick(e.currentTarget, e)) return;
-            const $btn = $(e.currentTarget);
-            const charName = $btn.data('voice-name');
-            const CACHE = window.TTS_State.CACHE;
-            const Scheduler = window.TTS_Scheduler;
-
-            // 手动点读始终接管播放，包括尚未生成的语音。
-            const wasPlaying = $btn.hasClass('playing');
-            window.TTS_Reading?.stop();
-            if (wasPlaying) { this.stopAudio(); return; }
-
-            if ($btn.attr('data-status') === 'ready') {
-                const audioUrl = $btn.attr('data-audio-url') || $btn.data('audio-url');
-
-                if (!audioUrl) {
-                    $btn.attr('data-status', 'error').removeClass('playing');
-                    alert("音频加载失败,请刷新页面重试");
-                    return;
-                }
-
-                if ($btn.hasClass('playing')) {
-                    if (currentAudio) {
-                        currentAudio.pause();
-                        currentAudio = null;
-                    }
-                    $('.voice-bubble').removeClass('playing');
-                    $('iframe').each(function () {
-                        try { $(this).contents().find('.voice-bubble').removeClass('playing'); } catch (e) { }
-                    });
-                    return;
-                }
-
-                const key = $btn.data('key') || Scheduler.getTaskKey(charName, $btn.data('text'));
-                $btn.attr('data-key', key);
-
-                this.playAudio(key, audioUrl);
-            }
-            else if ($btn.attr('data-status') === 'waiting' || $btn.attr('data-status') === 'error') {
-                if (CACHE.settings.enabled === false) {
-                    alert('TTS 功能可能已关闭,请检查设置后重试');
-                    return;
-                }
-
-                if (!CACHE.mappings[charName]) {
-                    // 优先调起轻量快捷绑定弹窗
-                    if (window.TTS_Parser && typeof window.TTS_Parser.openQuickBindModal === 'function') {
-                        window.TTS_Parser.openQuickBindModal(charName);
-                        return;
-                    }
-
-                    if (window.TTS_UI) {
-                        // 降级处理：打开 Dashboard 面板
-                        const showPanelAndFill = () => {
-                            window.TTS_UI.showDashboard();
-                            $('#tts-new-char').val(charName);
-                            $('#tts-new-model').focus();
-                        };
-
-                        if (window.TTS_UI.CTX && window.TTS_UI.CTX.Callbacks && window.TTS_UI.CTX.Callbacks.refreshData) {
-                            window.TTS_UI.CTX.Callbacks.refreshData()
-                                .then(showPanelAndFill)
-                                .catch(() => showPanelAndFill());
-                        } else {
-                            showPanelAndFill();
-                        }
-                    }
-                    return;
-                }
-
-                // 获取或生成 key
-                const key = $btn.data('key') || Scheduler.getTaskKey(charName, $btn.data('text'));
-                $btn.attr('data-key', key);
-
-                // 无论是否缓存,先停止当前播放
-                if (CACHE.audioMemory[key]) {
-                    this.playAudio(key, CACHE.audioMemory[key]);
-                    return;
-                }
-
-                // 准备生成
-                if (CACHE.settings.enabled === false) { alert('TTS 插件已关闭'); return; }
-
-                // 尝试定位真实 DOM 按钮 (使用 filter 方法避免特殊字符导致选择器语法错误)
-                let $realBtn = null;
-                $('iframe').each(function () {
-                    try {
-                        const b = $(this).contents().find('.voice-bubble').filter(function () {
-                            return $(this).attr('data-key') === key;
-                        });
-                        if (b.length) $realBtn = b;
-                    } catch (e) { }
-                });
-                if (!$realBtn || !$realBtn.length) {
-                    $realBtn = $('.voice-bubble').filter(function () {
-                        return $(this).attr('data-key') === key;
-                    });
-                }
-
-                // 执行调度
-                if ($realBtn && $realBtn.length) {
-                    $realBtn.attr('data-key', key);
-                    $realBtn.removeClass('error').attr('data-status', 'waiting');
-                    Scheduler.addToQueue($realBtn);
-                    Scheduler.run();
-                } else {
-                    $btn.removeClass('error');
-                    $btn.data('auto-play-after-gen', true);
-                    Scheduler.addToQueue($btn);
-                    Scheduler.run();
-                }
-            }
-        });
-
+        $(document).on('click', '.voice-bubble', e => this.handleBubbleClick(e));
         $(document).on('click', (e) => {
-            if (!$(e.target).closest('#tts-bubble-menu').length) {
-                $('#tts-bubble-menu').fadeOut(100);
-            }
+            if (!$(e.target).closest('#tts-bubble-menu').length) $('#tts-bubble-menu').fadeOut(100);
         });
     },
 
-    bindMessageEvents() {
-        window.addEventListener('message', (event) => {
-            if (!event.data || event.data.type !== 'play_tts') return;
+    handleBubbleClick(e) {
+        if (this.consumeBubbleLongPressClick(e.currentTarget, e)) return;
+        const $btn = $(e.currentTarget);
+        const route = bubbleVoices().resolve($btn.data('voice-name'));
+        const { charName, voiceOverride } = route;
+        const CACHE = window.TTS_State.CACHE;
+        const Scheduler = window.TTS_Scheduler;
 
-            const { key, text, charName, emotion } = event.data;
-            const CACHE = window.TTS_State.CACHE;
-            const Scheduler = window.TTS_Scheduler;
+        // 手动点读始终接管播放，包括尚未生成的语音。
+        const wasPlaying = $btn.hasClass('playing');
+        window.TTS_Reading?.stop();
+        if (wasPlaying) { this.stopAudio(); return; }
 
-            window.TTS_Reading?.stop();
-
-            if (!CACHE.mappings[charName]) {
+        const key = Scheduler.getTaskKey(charName, $btn.attr('data-text'), $btn.data('voice-emotion'), voiceOverride);
+        if ($btn.attr('data-key') !== key) {
+            $btn.removeClass('loading error unbound').removeAttr('data-audio-url data-server-filename title')
+                .removeData('audio-url').attr('data-status', 'waiting');
+        }
+        $btn.attr('data-key', key);
+        if (CACHE.settings.enabled === false) { alert('TTS 功能已关闭'); return; }
+        const audio = window.TTS_State.touchAudioMemory?.(key) || CACHE.audioMemory[key];
+        if (audio) {
+            $btn.attr('data-status', 'ready').attr('data-audio-url', audio);
+            if (CACHE.audioFilenames?.[key]) $btn.attr('data-server-filename', CACHE.audioFilenames[key]);
+            this.playAudio(key, audio);
+            return;
+        }
+        if (!CACHE.pendingTasks?.has(key)) {
+            if (!voiceOverride) {
+                // 优先调起轻量快捷绑定弹窗
                 if (window.TTS_Parser && typeof window.TTS_Parser.openQuickBindModal === 'function') {
                     window.TTS_Parser.openQuickBindModal(charName);
                     return;
                 }
 
                 if (window.TTS_UI) {
+                    // 降级处理：打开 Dashboard 面板
                     const showPanelAndFill = () => {
                         window.TTS_UI.showDashboard();
                         $('#tts-new-char').val(charName);
@@ -367,32 +299,10 @@ export const TTS_Events = {
                 return;
             }
 
-            if (CACHE.audioMemory[key]) {
-                this.playAudio(key, CACHE.audioMemory[key]);
-                return;
-            }
-
-            if (CACHE.settings.enabled === false) { alert('TTS 功能已关闭'); return; }
-
-            let $realBtn = null;
-            $('iframe').each(function () {
-                try {
-                    const b = $(this).contents().find(`.voice-bubble[data-key='${key}']`);
-                    if (b.length) $realBtn = b;
-                } catch (e) { }
-            });
-            if (!$realBtn || !$realBtn.length) $realBtn = $(`.voice-bubble[data-key='${key}']`);
-
-            if ($realBtn && $realBtn.length) {
-                $realBtn.attr('data-key', key);
-                $realBtn.removeClass('error').attr('data-status', 'waiting');
-                Scheduler.addToQueue($realBtn);
-                Scheduler.run();
-            } else {
-                console.warn("[TTS] 按钮DOM丢失,等待DOM刷新后重试...");
-                setTimeout(() => { window.postMessage(event.data, '*'); }, 200);
-            }
-        });
+            $btn.removeClass('error').attr('data-status', 'waiting');
+            Scheduler.addToQueue($btn, route);
+            Scheduler.run();
+        }
     },
 
     async downloadAudio(audioUrl, speaker, text) {
@@ -478,24 +388,28 @@ export const TTS_Events = {
         });
 
         function resetAndRegen($btn) {
-            const key = $btn.data('key');
+            const key = $btn.attr('data-key');
             const CACHE = window.TTS_State.CACHE;
             const Scheduler = window.TTS_Scheduler;
 
             if (key && CACHE.audioMemory[key]) {
-                URL.revokeObjectURL(CACHE.audioMemory[key]);
-                delete CACHE.audioMemory[key];
+                if (window.TTS_State && typeof window.TTS_State.revokeAudioMemory === 'function') {
+                    window.TTS_State.revokeAudioMemory(key);
+                } else {
+                    URL.revokeObjectURL(CACHE.audioMemory[key]);
+                    delete CACHE.audioMemory[key];
+                }
             }
 
             if ($btn.hasClass('playing')) {
-                if (window.TTS_Events.playAudio) window.TTS_Events.playAudio(null, null);
+                window.TTS_Events.stopAudio();
             }
 
             $btn.attr('data-status', 'waiting')
                 .removeClass('ready error playing')
                 .css('opacity', '0.6');
 
-            Scheduler.addToQueue($btn);
+            Scheduler.addToQueue($btn, undefined, { forceRegenerate: true });
             Scheduler.run();
         }
 

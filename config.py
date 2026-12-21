@@ -1,7 +1,18 @@
 import os
+import copy
+import hmac
+import hashlib
 import json
 import tempfile
+import threading
 from urllib.parse import unquote
+
+# ================= 进程内配置缓存与并发锁 =================
+_CONFIG_LOCK = threading.RLock()
+_JSON_CACHE = {}
+_INIT_SETTINGS_CACHE = {"sig": None, "data": None}
+_MASK_PREFIX = "__ECHOCORE_MASKED__:"
+
 
 # ================= 路径配置 =================
 # 获取当前文件所在目录作为插件根目录
@@ -72,13 +83,45 @@ fish_audio_tts_defaults = {
 
 
 # ================= 配置加载逻辑 =================
+def _file_signature(filename):
+    try:
+        st = os.stat(filename)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def invalidate_config_cache(filename=None):
+    """显式失效进程内配置缓存（写盘后或单测切换路径时调用）"""
+    with _CONFIG_LOCK:
+        if filename is None:
+            _JSON_CACHE.clear()
+            _INIT_SETTINGS_CACHE["sig"] = None
+            _INIT_SETTINGS_CACHE["data"] = None
+        else:
+            abs_path = os.path.abspath(filename)
+            _JSON_CACHE.pop(abs_path, None)
+            if abs_path == os.path.abspath(SETTINGS_FILE):
+                _INIT_SETTINGS_CACHE["sig"] = None
+                _INIT_SETTINGS_CACHE["data"] = None
+
+
 def load_json(filename):
-    """读取 JSON 文件，文件不存在或被 Docker 挂载为目录时返回空字典"""
-    if not os.path.exists(filename) or os.path.isdir(filename):
+    """读取 JSON 文件（带 mtime/size 缓存，外部修改自动失效），文件不存在或被 Docker 挂载为目录时返回空字典"""
+    if not filename or not os.path.exists(filename) or os.path.isdir(filename):
         return {}
+    abs_path = os.path.abspath(filename)
+    sig = _file_signature(abs_path)
+    with _CONFIG_LOCK:
+        cached = _JSON_CACHE.get(abs_path)
+        if cached and sig is not None and cached["sig"] == sig:
+            return copy.deepcopy(cached["data"])
     try:
         with open(filename, 'r', encoding='utf-8') as f:
-            return json.load(f)
+            data = json.load(f)
+        with _CONFIG_LOCK:
+            _JSON_CACHE[abs_path] = {"sig": _file_signature(abs_path), "data": copy.deepcopy(data)}
+        return data
     except Exception as e:
         print(f"[Config] ⚠️ 读取 {filename} 失败: {e}")
         return {}
@@ -96,35 +139,47 @@ def _safe_load_for_update(filename):
         raise IOError(f"文件 {filename} 存在但读取失败，拒绝覆盖: {e}")
 
 def save_json(filename, data):
-    """原子写入 JSON：先写临时文件再 rename，避免写一半崩溃导致文件损坏"""
-    try:
-        dir_name = os.path.dirname(filename)
-        fd, tmp_path = tempfile.mkstemp(suffix='.tmp', dir=dir_name)
+    """原子写入 JSON（带进程内互斥锁）：先写临时文件再 rename，避免并发写或写一半崩溃导致文件损坏"""
+    with _CONFIG_LOCK:
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            if os.path.isdir(filename):
-                import shutil
-                shutil.rmtree(filename, ignore_errors=True)
-            elif os.path.exists(filename):
-                os.replace(tmp_path, filename)
-            else:
-                os.rename(tmp_path, filename)
-            if os.path.exists(tmp_path):
-                os.replace(tmp_path, filename)
-        except:
-            # 写入失败，清理临时文件
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-            raise
-    except Exception as e:
-        print(f"[Config] ❌ 保存 {filename} 失败: {e}")
+            dir_name = os.path.dirname(filename) or "."
+            os.makedirs(dir_name, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(suffix='.tmp', dir=dir_name)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+                if os.path.isdir(filename):
+                    import shutil
+                    shutil.rmtree(filename, ignore_errors=True)
+                elif os.path.exists(filename):
+                    os.replace(tmp_path, filename)
+                else:
+                    os.rename(tmp_path, filename)
+                if os.path.exists(tmp_path):
+                    os.replace(tmp_path, filename)
+            except Exception:
+                # 写入失败，清理临时文件
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                raise
+            abs_path = os.path.abspath(filename)
+            _JSON_CACHE[abs_path] = {"sig": _file_signature(abs_path), "data": copy.deepcopy(data)}
+            if abs_path == os.path.abspath(SETTINGS_FILE):
+                _INIT_SETTINGS_CACHE["sig"] = None
+                _INIT_SETTINGS_CACHE["data"] = None
+        except Exception as e:
+            print(f"[Config] ❌ 保存 {filename} 失败: {e}")
 
 SOVITS_SPLIT_METHODS = ("cut0", "cut1", "cut2", "cut3", "cut4", "cut5")
 
 
 def init_settings():
-    """初始化并读取设置，确保文件和目录存在"""
+    """初始化并读取设置，确保文件和目录存在（带文件签名缓存，避免每请求重复全盘 IO）"""
+    settings_sig = (os.path.abspath(SETTINGS_FILE), _file_signature(SETTINGS_FILE))
+    with _CONFIG_LOCK:
+        if _INIT_SETTINGS_CACHE["sig"] == settings_sig and _INIT_SETTINGS_CACHE["data"] is not None:
+            return copy.deepcopy(_INIT_SETTINGS_CACHE["data"])
+
     settings = load_json(SETTINGS_FILE)
     dirty = False
 
@@ -362,7 +417,10 @@ def init_settings():
     security_defaults = {
         "enabled": False,
         "admin_password": "",
-        "api_token": ""
+        "api_token": "",
+        "protect_docs": True,
+        "protect_media": True,
+        "mask_secrets": False
     }
     if "security" not in settings or not isinstance(settings["security"], dict):
         settings["security"] = security_defaults
@@ -405,6 +463,10 @@ def init_settings():
 
     if not os.path.exists(cache_dir): os.makedirs(cache_dir, exist_ok=True)
     if not os.path.exists(base_dir): os.makedirs(base_dir, exist_ok=True)
+
+    with _CONFIG_LOCK:
+        _INIT_SETTINGS_CACHE["sig"] = (os.path.abspath(SETTINGS_FILE), _file_signature(SETTINGS_FILE))
+        _INIT_SETTINGS_CACHE["data"] = copy.deepcopy(settings)
 
     return settings
 
@@ -463,6 +525,10 @@ def get_character_provider(char_name: str) -> str:
         return "minimax"
     if char_name.startswith("fish:") or char_name.startswith("fish_audio:"):
         return "fish_audio"
+    if char_name.startswith("edge:") or char_name.startswith("edge_tts:"):
+        return "edge_tts"
+    if char_name.startswith("doubao:"):
+        return "doubao"
 
     mappings = get_character_mappings()
     target = str(mappings.get(char_name, ""))
@@ -472,6 +538,10 @@ def get_character_provider(char_name: str) -> str:
         return "minimax"
     if target.startswith("fish:") or target.startswith("fish_audio:"):
         return "fish_audio"
+    if target.startswith("edge:") or target.startswith("edge_tts:"):
+        return "edge_tts"
+    if target.startswith("doubao:"):
+        return "doubao"
     return "gpt_sovits"
 
 
@@ -593,32 +663,168 @@ def get_security_settings() -> dict:
     return {
         "enabled": enabled,
         "admin_password": admin_password,
-        "api_token": api_token
+        "api_token": api_token,
+        "protect_docs": bool(sec.get("protect_docs", True)),
+        "protect_media": bool(sec.get("protect_media", True)),
+        "mask_secrets": bool(sec.get("mask_secrets", False)),
     }
+
+
+def mask_secret(value: str) -> str:
+    """将敏感密钥脱敏为可识别且随原值唯一变化的稳定掩码，保留缓存指纹区分度。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if is_masked_secret(raw):
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    if len(raw) <= 6:
+        return f"***{digest}"
+    return f"{raw[:3]}***{raw[-2:]}_{digest}"
+
+
+def is_masked_secret(value: str) -> bool:
+    """判断字符串是否为本系统生成的脱敏掩码。"""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    if text.startswith(_MASK_PREFIX):
+        return True
+    return "***" in text
+
+
+_SECRET_PATHS = (
+    ("security", "admin_password"),
+    ("security", "api_token"),
+    ("minimax_tts", "api_key"),
+    ("elevenlabs_tts", "api_key"),
+    ("fish_audio_tts", "api_key"),
+    ("phone_call", "llm", "api_key"),
+    ("analysis_engine", "llm", "api_key"),
+)
+
+
+def _get_nested(data: dict, path: tuple):
+    cur = data
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
+def _set_nested(data: dict, path: tuple, value):
+    cur = data
+    for key in path[:-1]:
+        if not isinstance(cur, dict) or key not in cur or not isinstance(cur[key], dict):
+            return
+        cur = cur[key]
+    if isinstance(cur, dict) and path[-1] in cur:
+        cur[path[-1]] = value
+
+
+def sanitize_settings_for_client(
+    settings: dict,
+    *,
+    mask_api_keys: bool = None,
+    always_mask_security: bool = True,
+) -> dict:
+    """
+    面向客户端返回脱敏后的配置副本：
+    - always_mask_security=True 时始终隐藏 security.admin_password 与 api_token；
+    - 当安全防护启用或显式 mask_api_keys=True 时，同步隐藏所有第三方 TTS / LLM API Key。
+    """
+    sanitized = copy.deepcopy(settings) if isinstance(settings, dict) else {}
+    sec = sanitized.get("security") if isinstance(sanitized.get("security"), dict) else {}
+    sec_enabled = bool(
+        sec.get("enabled")
+        or str(sec.get("admin_password") or "").strip()
+        or str(sec.get("api_token") or "").strip()
+        or os.environ.get("ADMIN_PASSWORD", "").strip()
+        or os.environ.get("API_TOKEN", "").strip()
+    )
+    should_mask_keys = bool(
+        mask_api_keys if mask_api_keys is not None else (sec_enabled or sec.get("mask_secrets", False))
+    )
+
+    for path in _SECRET_PATHS:
+        is_sec_field = path[0] == "security"
+        if is_sec_field and not always_mask_security and not should_mask_keys:
+            continue
+        if not is_sec_field and not should_mask_keys:
+            continue
+        val = _get_nested(sanitized, path)
+        if isinstance(val, str) and val.strip():
+            _set_nested(sanitized, path, mask_secret(val))
+    return sanitized
+
+
+def restore_masked_secrets(updates: dict, current: dict) -> dict:
+    """保存配置前，将前端原样回传的脱敏掩码自动还原为服务端保存的真实密钥，防止误覆盖。"""
+    if not isinstance(updates, dict) or not isinstance(current, dict):
+        return updates
+    restored = copy.deepcopy(updates)
+    for path in _SECRET_PATHS:
+        incoming = _get_nested(restored, path)
+        if isinstance(incoming, str) and is_masked_secret(incoming):
+            existing = _get_nested(current, path)
+            if isinstance(existing, str):
+                _set_nested(restored, path, existing)
+    return restored
+
+
+def resolve_effective_secret(provided: str, stored_secret: str) -> str:
+    """测试/代理接口收到脱敏掩码时自动还原为服务端真实密钥。"""
+    candidate = str(provided or "").strip()
+    if is_masked_secret(candidate):
+        return str(stored_secret or "").strip()
+    return candidate
+
+
+def _constant_time_match(candidate: str, expected: str) -> bool:
+    if not candidate or not expected:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
 
 def verify_auth_token(token: str) -> bool:
     """
-    校验给定的 Token 或密码是否合法 (支持 URL 编码及特殊符号解码比对)
+    校验给定的 Token 或密码是否合法 (恒定时间比对，支持 URL 编码解码)
     """
     sec = get_security_settings()
     if not sec["enabled"] and not sec["admin_password"] and not sec["api_token"]:
-        return True # 未配置密码或 Token，免密放行
+        return True  # 未配置密码或 Token，免密放行
 
     clean_token = (token or "").strip()
     if not clean_token:
         return False
 
-    valid_tokens = set()
+    candidates = [clean_token]
+    unquoted_token = unquote(clean_token)
+    if unquoted_token != clean_token:
+        candidates.append(unquoted_token)
+
+    valid_tokens = []
     if sec["admin_password"]:
         p = sec["admin_password"].strip()
-        valid_tokens.add(p)
-        valid_tokens.add(unquote(p))
+        valid_tokens.append(p)
+        up = unquote(p)
+        if up != p:
+            valid_tokens.append(up)
     if sec["api_token"]:
         t = sec["api_token"].strip()
-        valid_tokens.add(t)
-        valid_tokens.add(unquote(t))
+        valid_tokens.append(t)
+        ut = unquote(t)
+        if ut != t:
+            valid_tokens.append(ut)
 
-    return clean_token in valid_tokens or unquote(clean_token) in valid_tokens
+    matched = False
+    for expected in valid_tokens:
+        for cand in candidates:
+            if _constant_time_match(cand, expected):
+                matched = True
+    return matched
 
 

@@ -13,14 +13,14 @@ export class ElevenLabsProvider extends BaseTTSProvider {
     constructor(config) { super(config || {}); this.name = 'ElevenLabs'; }
     validateConfig() { return true; }
     validateModel() { return true; }
-    getCacheIdentity(charName) {
+    getCacheIdentity(charName, voiceOverride) {
         const cfg = window.TTS_State?.CACHE?.settings?.elevenlabs_tts || {};
-        return [this.name, window.TTS_State?.CACHE?.mappings?.[charName], cfg.default_voice_id,
+        return [this.name, voiceOverride || window.TTS_State?.CACHE?.mappings?.[charName], cfg.default_voice_id,
             cfg.api_base, cfg.model || 'eleven_v3', elevenLabsCredentialFingerprint(cfg.api_key), cfg.stability ?? 0.5, cfg.audio_tags !== false,
             window.TTS_PromptInjector?.getModelSpeed?.(charName) || 1];
     }
     params(task) {
-        const target = window.TTS_State?.CACHE?.mappings?.[task.charName] || '';
+        const target = task.voiceOverride || window.TTS_State?.CACHE?.mappings?.[task.charName] || '';
         return { text: task.text, emotion: task.emotion || 'default', provider: 'elevenlabs',
             voice_id: target.startsWith('elevenlabs:') ? target.slice(11) : '',
             speed: window.TTS_PromptInjector?.getModelSpeed?.(task.charName) || 1 };

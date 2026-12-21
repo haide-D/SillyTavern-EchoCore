@@ -7,7 +7,7 @@ export class BackendError extends Error {
     }
 }
 
-function requestError(base, status) {
+export function requestError(base, status) {
     if (status) {
         const title = `TTS 后端返回 HTTP ${status}`;
         if (status === 401 || status === 403) {
@@ -26,7 +26,7 @@ function requestError(base, status) {
         return new BackendError('TTS 地址格式有误', '请填写电脑 IP 或完整的反向代理网址。');
     }
     const loopback = /^(127\.|localhost$|.*\.localhost$|\[::1\]$)/i.test(url.hostname);
-    if (window.location.protocol === 'https:' && url.protocol === 'http:' && !loopback) {
+    if (window.location?.protocol === 'https:' && url.protocol === 'http:' && !loopback) {
         return new BackendError('浏览器可能拦截了 HTTP 请求',
             '酒馆使用 HTTPS，直接打开管理面板时可以访问 HTTP，但酒馆内的请求可能被拦截。请为后端配置 HTTPS 反代，再填写完整的 https:// 地址。');
     }

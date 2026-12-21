@@ -1,8 +1,18 @@
 import os
 import glob
 from fastapi import APIRouter, HTTPException
-from config import (ELEVENLABS_MODELS, init_settings, load_json, save_json, get_current_dirs,
-                    prepare_elevenlabs_settings_update, SETTINGS_FILE)
+from config import (
+    ELEVENLABS_MODELS,
+    init_settings,
+    load_json,
+    save_json,
+    get_current_dirs,
+    prepare_elevenlabs_settings_update,
+    restore_masked_secrets,
+    sanitize_settings_for_client,
+    _safe_load_for_update,
+    SETTINGS_FILE,
+)
 from schemas import SettingsRequest, ThemeRequest
 
 router = APIRouter()
@@ -20,6 +30,7 @@ def clear_cache():
 @router.post("/update_settings")
 def update(req: dict):
     s = init_settings()
+    req = restore_masked_secrets(req, s)
 
     eleven = req.get("elevenlabs_tts")
     if isinstance(eleven, dict) and "model" in eleven:
@@ -43,7 +54,7 @@ def update(req: dict):
     save_json(SETTINGS_FILE, s)
     # 强制刷新一次，确保目录被创建
     init_settings()
-    return {"status": "success", "settings": s}
+    return {"status": "success", "settings": sanitize_settings_for_client(s)}
 
 @router.get("/theme")
 def get_theme():
@@ -54,7 +65,7 @@ def get_theme():
 @router.post("/theme")
 def set_theme(req: ThemeRequest):
     """设置主题"""
-    s = load_json(SETTINGS_FILE)
+    s = _safe_load_for_update(SETTINGS_FILE)
     if "ui_theme" not in s:
         s["ui_theme"] = {"preferences": {}}
     s["ui_theme"]["current"] = req.theme_id

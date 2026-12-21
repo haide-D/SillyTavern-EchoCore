@@ -1,27 +1,55 @@
-"""持久化全文成品；只接收 PCM WAV，不请求供应商或接收任意文件路径。"""
+"""持久化全文成品；只接收 PCM WAV ，不请求外部供应商。"""
 import os
 import re
 import tempfile
 import wave
 import hashlib
+from typing import Dict, List
 from pydantic import BaseModel, Field
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from config import DATA_DIR
+from database import DatabaseManager
 
 router = APIRouter(prefix='/fulltext-audio')
 MAX_BYTES = 200 * 1024 * 1024
+MAX_BATCH_KEYS = 200
 
 
 class Identity(BaseModel):
     identity: str = Field(max_length=1000000)
 
 
+class BatchStatusRequest(BaseModel):
+    keys: List[str] = Field(default_factory=list)
+    scripts: Dict[str, str] = Field(default_factory=dict)
+
+
 @router.post('/identity')
 def identify(body: Identity):
     return {'key': hashlib.sha256(body.identity.encode('utf-8')).hexdigest()}
+
+
+@router.post('/batch-status')
+def batch_status(body: BatchStatusRequest):
+    if len(body.keys) > MAX_BATCH_KEYS:
+        raise HTTPException(400, f'单次批量状态查询最多支持 {MAX_BATCH_KEYS} 条')
+    directory = Path(DATA_DIR) / 'fulltext_audio'
+    exists_map = {}
+    resolved = {}
+    # 一次读取整批剧本修订，跨设备恢复时不会播放上次纠错前的成品。
+    ids = [body.scripts[key] for key in body.keys if key in body.scripts]
+    versions = DatabaseManager().get_audio_script_versions(ids) if ids else {}
+    for key in body.keys:
+        if not re.fullmatch(r'[a-f0-9]{64}', key):
+            raise HTTPException(400, f'无效的全文音频标识: {key}')
+        revision = versions.get(body.scripts.get(key))
+        actual = hashlib.sha256(f'{key}:{revision}'.encode()).hexdigest() if revision else key
+        resolved[key] = actual
+        exists_map[key] = (directory / f'{actual}.wav').is_file()
+    return {'exists': exists_map, 'resolved': resolved} if ids else {'exists': exists_map}
 
 
 def audio_path(key: str) -> Path:

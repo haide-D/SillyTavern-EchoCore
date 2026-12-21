@@ -6,12 +6,27 @@
     </div>
 
     <div class="inline-drawer-content">
+        <!-- EchoCore 4.0 首次使用引导条占位 -->
+        <div id="echocore-onboarding-banner-slot"></div>
+
+        <div class="settings_section">
+            <label for="echocore-runtime-mode"><b>EchoCore 运行模式</b></label>
+            <select id="echocore-runtime-mode" class="text_pole">
+                <option value="lite">轻量 · 语音和听剧</option>
+                <option value="full">完整 · 含手机与来电</option>
+            </select>
+            <small>轻量模式下关闭主题手机、工坊、来电、窃听、后台分析和自动提示词注入。AI 导演可单独设置。</small>
+            <button id="echocore-runtime-apply" type="button" class="menu_button" hidden>刷新酒馆以应用更改</button>
+        </div>
         <!-- 1. 全局总开关 -->
         <div class="settings_section">
-            <label class="checkbox_label">
-                <input type="checkbox" id="tts-ext-master-enabled" checked />
-                <span><b>启用 SillyTavern-GPT-SoVITS 插件</b></span>
-            </label>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <label class="checkbox_label">
+                    <input type="checkbox" id="tts-ext-master-enabled" checked />
+                    <span><b>启用 EchoCore 语音</b></span>
+                </label>
+                <button id="echocore-open-onboarding-btn" type="button" class="menu_button" title="打开 EchoCore 4.0 极简 3 步首次使用向导">✨ 4.0 首次使用向导</button>
+            </div>
         </div>
 
         <hr class="sysHR" />
@@ -72,7 +87,7 @@
         <!-- 3. TTS 供应商与云端 API 凭证 -->
         <div class="settings_section">
             <h4>🎙️ TTS 供应商生态</h4>
-            <details style="margin:12px 0"><summary><b>提示词预设与供应商规则</b></summary><div id="tts-prompt-presets"></div></details>
+            <details data-echo-full style="margin:12px 0"><summary><b>提示词预设与供应商规则</b></summary><div id="tts-prompt-presets"></div></details>
             <div style="margin-bottom: 8px;">
                 <label for="tts-provider-select"><b>当前激活供应商:</b></label>
                 <select id="tts-provider-select" class="text_pole" style="width: 100%; margin-top: 4px;">
@@ -80,6 +95,7 @@
                     <option value="elevenlabs">ElevenLabs v3 / v4 (高级 Audio Tags)</option>
                     <option value="fish_audio">Fish.audio (云端 API - 推荐)</option>
                     <option value="minimax">MiniMax (云端 API - 商业级)</option>
+                    <option value="edge_tts">Edge TTS（需安装 edge-tts）</option>
                     <option value="doubao">豆包 TTS (云端 API - 实验性)</option>
                 </select>
             </div>
@@ -320,7 +336,7 @@
         <hr class="sysHR" />
 
         <!-- 4. 电话与对话追踪交互设置 -->
-        <div class="settings_section">
+        <div data-echo-full class="settings_section">
             <h4>📞 通话与密谈交互设置</h4>
             <div style="margin-top: 6px;">
                 <label class="checkbox_label">
@@ -331,8 +347,8 @@
                     关闭此项后，接听通话将仅播放语音字幕而不写入聊天；您可随时在通话界面中点击「📜 铭刻聊天」按钮进行手动注入。
                 </small>
             </div>
-            <div id="tts-ext-skipped-speakers-wrap" style="margin-top: 10px;"></div>
         </div>
+        <div id="tts-ext-skipped-speakers-wrap" style="margin-top: 10px;"></div>
 
         <!-- 
         <hr class="sysHR" />

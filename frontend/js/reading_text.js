@@ -1,6 +1,10 @@
 // 全文朗读协议与纯文本分段；不修改聊天原文。
 export const READING_DEFAULTS = Object.freeze({
     autoDialogue: false,
+    liveDialogue: false,
+    listenUser: false,
+    listenDialogue: false,
+    listenRate: 1,
     showReadingErrors: true,
     fulltextTemplate: false,
     enableEmotionalNarration: false,
@@ -14,10 +18,23 @@ export const READING_DEFAULTS = Object.freeze({
     firstChunkLength: 100,
 });
 
+export const READING_SETTINGS_KEY = 'tts_reading_settings';
+
+function storedReadingSettings() {
+    try { return JSON.parse(localStorage.getItem(READING_SETTINGS_KEY) || '{}') || {}; }
+    catch { return {}; }
+}
+
+export function saveReadingSettings(patch) {
+    const stored = { ...storedReadingSettings(), ...patch };
+    const next = { ...READING_DEFAULTS, ...stored };
+    validateReadingSettings(next);
+    localStorage.setItem(READING_SETTINGS_KEY, JSON.stringify(stored));
+    return next;
+}
+
 export function getReadingSettings() {
-    try {
-        return { ...READING_DEFAULTS, ...JSON.parse(localStorage.getItem('tts_reading_settings') || '{}') };
-    } catch { return { ...READING_DEFAULTS }; }
+    return { ...READING_DEFAULTS, ...storedReadingSettings() };
 }
 
 export function hasReadingContent(text) {

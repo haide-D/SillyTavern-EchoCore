@@ -79,88 +79,39 @@ class ModelWeightService:
         return self._waiting_count
     
     @asynccontextmanager
-    async def use_model(self, char_name: str, task_name: str = "unknown"):
-        """
-        锁定并切换到指定角色的模型（上下文管理器）
-        
-        使用方式:
-            async with model_weight_service.use_model("角色名", "phone_call"):
-                # 在此期间模型被锁定，其他请求会排队等待
-                await generate_audio(...)
-        
-        Args:
-            char_name: 角色名称
-            task_name: 任务名称（用于日志）
-            
-        Yields:
-            bool: 切换是否成功
-        """
-        self._waiting_count += 1
-        
-        if self._model_lock.locked():
-            print(f"[ModelWeightService] ⏳ 任务 [{task_name}] 等待模型锁... (当前持有者: {self._lock_holder}, 队列: {self._waiting_count})")
-        
-        try:
-            async with self._model_lock:
-                self._waiting_count -= 1
-                self._lock_holder = task_name
-                print(f"[ModelWeightService] 🔒 任务 [{task_name}] 获取模型锁")
-                
-                # 切换到指定角色的模型
-                success = await self.switch_to_character(char_name)
-                if success:
-                    print(f"[ModelWeightService] ✅ 任务 [{task_name}] 模型已就绪: {char_name}")
-                else:
-                    print(f"[ModelWeightService] ❌ 任务 [{task_name}] 模型切换失败: {char_name}")
-                
-                try:
-                    yield success
-                finally:
-                    print(f"[ModelWeightService] 🔓 任务 [{task_name}] 释放模型锁")
-                    self._lock_holder = None
-        except Exception as e:
-            self._waiting_count -= 1
-            print(f"[ModelWeightService] ❌ 任务 [{task_name}] 异常: {e}")
-            raise
-    
+    async def use_model(self, char_name: str, task_name: str = "unknown", *, direct=False):
+        """持锁切换；调用方仅在切换成功时使用模型。"""
+        async with self.acquire_lock(task_name):
+            yield await self.switch_to_character(char_name, direct=direct)
+
     @asynccontextmanager
     async def acquire_lock(self, task_name: str = "unknown"):
-        """
-        仅获取锁，不切换模型（用于需要手动控制切换的场景）
-        
-        使用方式:
-            async with model_weight_service.acquire_lock("tts_proxy"):
-                # 手动切换权重
-                service.set_gpt_weights(...)
-                service.set_sovits_weights(...)
-                # 生成音频
-                ...
-        
-        Args:
-            task_name: 任务名称（用于日志）
-        """
+        """取消排队、切换异常和正常退出都恢复锁状态。"""
         self._waiting_count += 1
-        
-        if self._model_lock.locked():
-            print(f"[ModelWeightService] ⏳ 任务 [{task_name}] 等待模型锁... (当前持有者: {self._lock_holder}, 队列: {self._waiting_count})")
-        
         try:
-            async with self._model_lock:
-                self._waiting_count -= 1
-                self._lock_holder = task_name
-                print(f"[ModelWeightService] 🔒 任务 [{task_name}] 获取模型锁")
-                
-                try:
-                    yield
-                finally:
-                    print(f"[ModelWeightService] 🔓 任务 [{task_name}] 释放模型锁")
-                    self._lock_holder = None
-        except Exception as e:
+            await self._model_lock.acquire()
+        finally:
             self._waiting_count -= 1
-            print(f"[ModelWeightService] ❌ 任务 [{task_name}] 异常: {e}")
-            raise
+        self._lock_holder = task_name
+        try:
+            yield
+        finally:
+            self._lock_holder = None
+            self._model_lock.release()
+
+    async def ensure_weights(self, gpt_path: Optional[str] = None, sovits_path: Optional[str] = None) -> Dict:
+        """在已持锁状态下按需原子切换 GPT/SoVITS 权重（相同权重自动跳过）。"""
+        if gpt_path:
+            res_gpt = await self.set_gpt_weights(gpt_path, skip_if_same=True)
+            if not res_gpt["success"]:
+                return res_gpt
+        if sovits_path:
+            res_sovits = await self.set_sovits_weights(sovits_path, skip_if_same=True)
+            if not res_sovits["success"]:
+                return res_sovits
+        return {"success": True, "message": "模型权重已就绪", "skipped": True}
     
-    def get_model_config(self, char_name: str) -> Optional[Dict]:
+    def get_model_config(self, char_name: str, *, direct=False) -> Optional[Dict]:
         """
         获取角色对应的模型配置（GPT/SoVITS 权重路径）
         
@@ -171,7 +122,7 @@ class ModelWeightService:
             模型配置 {gpt_path, sovits_path, model_folder} 或 None
         """
         # 获取角色到模型文件夹的映射 (支持 mapping 或模型名直通)
-        mappings = load_json(os.path.join(os.path.dirname(SETTINGS_FILE), "character_mappings.json"))
+        mappings = {} if direct else load_json(os.path.join(os.path.dirname(SETTINGS_FILE), "character_mappings.json"))
         base_dir, _ = get_current_dirs()
         
         if char_name in mappings:
@@ -220,7 +171,7 @@ class ModelWeightService:
         remote_path = map_sovits_path(weights_path)
         target = (get_sovits_host(), remote_path)
         if skip_if_same and self._current_loaded["gpt_path"] == weights_path and self._current_loaded.get("gpt_target") == target:
-            print(f"[ModelWeightService] ⏭️ GPT 权重相同，跳过切换")
+            print("[ModelWeightService] ⏭️ GPT 权重相同，跳过切换")
             return {"success": True, "message": "权重相同，已跳过", "skipped": True}
         
         # 检查文件是否存在
@@ -242,14 +193,14 @@ class ModelWeightService:
             # 更新状态
             self._current_loaded["gpt_path"] = weights_path
             self._current_loaded["gpt_target"] = target
-            print(f"[ModelWeightService] ✅ GPT 权重已切换")
+            print("[ModelWeightService] ✅ GPT 权重已切换")
             return {"success": True, "message": resp.text, "skipped": False}
             
         except httpx.ConnectError:
-            print(f"[ModelWeightService] ❌ 无法连接到 GPT-SoVITS 服务")
+            print("[ModelWeightService] ❌ 无法连接到 GPT-SoVITS 服务")
             return {"success": False, "message": "无法连接到 GPT-SoVITS 服务", "skipped": False}
         except httpx.TimeoutException:
-            print(f"[ModelWeightService] ❌ 连接超时")
+            print("[ModelWeightService] ❌ 连接超时")
             return {"success": False, "message": "连接超时", "skipped": False}
         except Exception as e:
             print(f"[ModelWeightService] ❌ 异常: {e}")
@@ -270,7 +221,7 @@ class ModelWeightService:
         remote_path = map_sovits_path(weights_path)
         target = (get_sovits_host(), remote_path)
         if skip_if_same and self._current_loaded["sovits_path"] == weights_path and self._current_loaded.get("sovits_target") == target:
-            print(f"[ModelWeightService] ⏭️ SoVITS 权重相同，跳过切换")
+            print("[ModelWeightService] ⏭️ SoVITS 权重相同，跳过切换")
             return {"success": True, "message": "权重相同，已跳过", "skipped": True}
         
         # 检查文件是否存在
@@ -292,20 +243,20 @@ class ModelWeightService:
             # 更新状态
             self._current_loaded["sovits_path"] = weights_path
             self._current_loaded["sovits_target"] = target
-            print(f"[ModelWeightService] ✅ SoVITS 权重已切换")
+            print("[ModelWeightService] ✅ SoVITS 权重已切换")
             return {"success": True, "message": resp.text, "skipped": False}
             
         except httpx.ConnectError:
-            print(f"[ModelWeightService] ❌ 无法连接到 GPT-SoVITS 服务")
+            print("[ModelWeightService] ❌ 无法连接到 GPT-SoVITS 服务")
             return {"success": False, "message": "无法连接到 GPT-SoVITS 服务", "skipped": False}
         except httpx.TimeoutException:
-            print(f"[ModelWeightService] ❌ 连接超时")
+            print("[ModelWeightService] ❌ 连接超时")
             return {"success": False, "message": "连接超时", "skipped": False}
         except Exception as e:
             print(f"[ModelWeightService] ❌ 异常: {e}")
             return {"success": False, "message": str(e), "skipped": False}
     
-    async def switch_to_character(self, char_name: str) -> bool:
+    async def switch_to_character(self, char_name: str, *, direct=False) -> bool:
         """
         切换到指定角色的模型权重（同时切换 GPT 和 SoVITS）
         注意：此方法不获取锁，建议使用 use_model() 上下文管理器
@@ -316,25 +267,12 @@ class ModelWeightService:
         Returns:
             是否切换成功
         """
-        model_config = self.get_model_config(char_name)
-        if not model_config:
+        config = self.get_model_config(char_name, direct=direct)
+        if not config:
             return False
-        
-        gpt_path = model_config["gpt_path"]
-        sovits_path = model_config["sovits_path"]
-        
-        # 切换 GPT 权重
-        gpt_result = await self.set_gpt_weights(gpt_path)
-        if not gpt_result["success"]:
-            return False
-        
-        # 切换 SoVITS 权重
-        sovits_result = await self.set_sovits_weights(sovits_path)
-        if not sovits_result["success"]:
-            return False
-        
-        return True
-    
+        result = await self.ensure_weights(config["gpt_path"], config["sovits_path"])
+        return result["success"]
+
     def reset_state(self):
         """重置状态（用于调试或服务重启后同步）"""
         self._current_loaded = {

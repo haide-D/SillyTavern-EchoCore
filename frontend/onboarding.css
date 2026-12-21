@@ -1,0 +1,51 @@
+.ec-setup, .ec-onboard-banner {
+    --ec-accent: #98e1cf;
+    background: var(--SmartThemeBlurTintColor, #202732);
+    color: var(--SmartThemeBodyColor, #f4f7fc);
+    border: 1px solid #8886;
+    border-radius: 16px;
+    line-height: 1.5;
+    text-align: left;
+}
+.ec-setup {
+    width: min(480px, 94vw);
+    max-height: 88dvh;
+    padding: clamp(16px, 4vw, 28px);
+    margin: auto;
+    backdrop-filter: blur(30px);
+}
+.ec-setup::backdrop { background: #080e19aa; }
+.ec-setup header, .ec-setup footer, .ec-setup section div, .ec-onboard-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.ec-setup header { justify-content: space-between; }
+.ec-setup h2 { margin: 18px 0; font-size: 1.3em; }
+.ec-setup[data-step="1"] h2::before { content: "1 / 3   "; }
+.ec-setup[data-step="2"] h2::before { content: "2 / 3   "; }
+.ec-setup[data-step="3"] h2::before { content: "3 / 3   "; }
+.ec-setup h2::before { font-size: .72em; opacity: .7; white-space: pre; }
+.ec-setup footer { justify-content: flex-end; padding-top: 12px; border-top: 1px solid #8884; }
+.ec-setup section { display: grid; gap: 10px; }
+.ec-setup button, .ec-onboard-banner-btn, .ec-setup select, .ec-choice {
+    border: 1px solid #8886;
+    background: #8881;
+    border-radius: 10px;
+    padding: 9px 13px;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.ec-setup select { display: block; width: 100%; margin-top: 5px; }
+.ec-setup option { color: CanvasText; background: Canvas; }
+.ec-setup .is-primary, .ec-onboard-banner .is-primary { background: var(--ec-accent); color: #142b28; font-weight: bold; }
+.ec-choice { display: flex; align-items: flex-start; gap: 12px; }
+.ec-choice input { margin-top: 6px; accent-color: var(--ec-accent); }
+.ec-choice:has(:checked) { border-color: var(--ec-accent); background: #59b8951a; }
+.ec-setup small, .ec-setup [role=status] { display: block; opacity: .83; font-size: .9em; }
+.ec-setup button:disabled { opacity: .5; }
+.ec-onboard-banner { padding: 12px; margin-bottom: 12px; }
+.ec-onboard-banner-badge { font-weight: bold; margin-right: 10px; }
+.ec-onboard-banner-actions { margin-top: 10px; }

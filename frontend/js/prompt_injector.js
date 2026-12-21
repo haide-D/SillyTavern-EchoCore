@@ -366,7 +366,7 @@ export const PromptInjector = {
      * 刷新在场绑定角色、提取各角色专属情绪池，并编译注入 Prompt
      */
     refreshAndInject() {
-        if (!this.enabled) {
+        if (!this.enabled || window.TTS_State?.CACHE?.settings?.enabled === false) {
             this._clearExtensionPrompt();
             return;
         }

@@ -3,11 +3,16 @@
 提供控制台登录校验与鉴权状态查询接口
 """
 
+import hmac
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from config import get_security_settings, verify_auth_token
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+def _safe_eq(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 
 class LoginRequest(BaseModel):
@@ -45,7 +50,7 @@ async def login(req: LoginRequest):
 
     if not admin_pass:
         # 如果未设置管理员密码但设置了 API Token，允许使用 API Token 登录
-        if sec["api_token"] and req.password.strip() == sec["api_token"].strip():
+        if sec["api_token"] and _safe_eq(req.password.strip(), sec["api_token"].strip()):
             return {
                 "success": True,
                 "token": sec["api_token"].strip(),
@@ -58,7 +63,7 @@ async def login(req: LoginRequest):
             "message": "未启用密码保护"
         }
 
-    if req.password.strip() == admin_pass:
+    if _safe_eq(req.password.strip(), admin_pass):
         return {
             "success": True,
             "token": admin_pass,

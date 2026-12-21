@@ -82,65 +82,16 @@ class TTSService:
         Returns:
             音频字节数据 (标准 WAV)
         """
-        if str(ref_audio.get("path", "")).startswith("elevenlabs:"):
-            from services.elevenlabs_service import elevenlabs_service
-            result = await elevenlabs_service.generate_audio(segment.text,
-                ref_audio["path"].split(":", 1)[1], segment.emotion, segment.speed)
+        from services.synthesis import split_voice, synthesize_cloud
+        provider, target = split_voice(ref_audio.get("path"))
+        if ref_audio.get("is_minimax"):
+            provider = "minimax"
+        elif ref_audio.get("is_fish_audio"):
+            provider = "fish_audio"
+        if provider in ("minimax", "fish_audio", "elevenlabs"):
+            voice = ref_audio.get("voice_id") or target or None
+            result = await synthesize_cloud(provider, segment.text, voice, segment.emotion, segment.speed)
             return result["audio_bytes"]
-
-        # ========== MiniMax 云端引擎快速通道 ==========
-        is_minimax = (
-            ref_audio.get("is_minimax") is True or
-            str(ref_audio.get("path", "")).startswith("minimax:") or
-            str(ref_audio.get("path", "")).startswith("minimax_")
-        )
-
-        if is_minimax:
-            from services.minimax_service import minimax_service
-            raw_path = str(ref_audio.get("path", ""))
-            voice_id = ref_audio.get("voice_id")
-            if not voice_id:
-                if ":" in raw_path:
-                    voice_id = raw_path.split(":", 1)[1].strip()
-                elif "_" in raw_path:
-                    voice_id = raw_path.split("_", 1)[1].strip()
-                else:
-                    voice_id = "female-shaonv"
-            
-            print(f"[TTSService] ☁️ 路由到 MiniMax TTS: voice={voice_id}, emotion={segment.emotion}, text=\"{segment.text[:30]}\"")
-            res = await minimax_service.generate_audio(
-                text=segment.text,
-                voice_id=voice_id,
-                emotion=segment.emotion,
-                speed=segment.speed
-            )
-            return res["audio_bytes"]
-
-        # ========== Fish.audio 云端引擎快速通道 ==========
-        is_fish_audio = (
-            ref_audio.get("is_fish_audio") is True or
-            str(ref_audio.get("path", "")).startswith("fish:") or
-            str(ref_audio.get("path", "")).startswith("fish_audio:")
-        )
-
-        if is_fish_audio:
-            from services.fish_audio_service import fish_audio_service
-            raw_path = str(ref_audio.get("path", ""))
-            voice_id = ref_audio.get("voice_id")
-            if not voice_id:
-                if ":" in raw_path:
-                    voice_id = raw_path.split(":", 1)[1].strip()
-                else:
-                    voice_id = ""
-
-            print(f"[TTSService] 🐟 路由到 Fish.audio TTS: voice={voice_id}, text=\"{segment.text[:30]}\"")
-            res = await fish_audio_service.generate_audio(
-                text=segment.text,
-                emotion=segment.emotion,
-                voice_id=voice_id,
-                speed=segment.speed
-            )
-            return res["audio_bytes"]
 
         # ========== GPT-SoVITS 本地引擎通道 ==========
         url = f"{self.sovits_host}/tts"

@@ -1,10 +1,10 @@
 {
     "name": "SillyTavern-GPT-SoVITS",
-    "display_name": "SillyTavern-GPT-SoVITS",
-    "version": "3.4.7",
+    "display_name": "EchoCore",
+    "version": "4.0.0",
     "author": "haide-D",
-    "description": "Adds deep integration for GPT-SoVITS with voice bubbles, creative workshop, multiple flagship themes, auto-switching models, and non-blocking audio caching.",
+    "description": "EchoCore 4.0 — AI auto-directed dubbing, immersive audio-drama experience, multi-provider TTS hub, and open voice APIs for SillyTavern character cards, presets, and scripts.",
     "loading_location": "before_body",
     "js": "index.js",
-    "css": ""
+    "css": "frontend/onboarding.css"
 }

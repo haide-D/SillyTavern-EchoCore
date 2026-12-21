@@ -59,7 +59,7 @@ export async function openMusic(button) {
     closeMusic(); anchor = button; signature = '';
     button.setAttribute('aria-expanded', 'true');
     popup = $('<section class="tts-sound-popover tts-bgm-popover" role="dialog" aria-label="背景音乐">').appendTo(document.body);
-    const head = $('<header>').append($('<strong>').text('氛围')).appendTo(popup);
+    const head = $('<header>').append($('<strong>').text('氛围 · 本机声音库')).appendTo(popup);
     readingButton('close', '关闭音乐选择', true).on('click', () => closeMusic(true)).appendTo(head);
     $('<div class="tts-bgm-tracks">').appendTo(popup);
     const transport = $('<div class="tts-bgm-transport">').appendTo(popup);
@@ -69,13 +69,14 @@ export async function openMusic(button) {
     $('<label class="tts-bgm-volume">').append(readingIcon('volume'),
         $('<input type="range" min="0" max="100" aria-label="音乐音量">').on('input', event => BGM.setVolume(event.target.value / 100)), $('<output>')).appendTo(popup);
     const file = $('<input type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac,.aac,.opus" multiple hidden>').appendTo(popup);
-    const upload = readingButton('upload', '导入音乐').addClass('tts-bgm-import').on('click', () => file[0].click()).appendTo(popup);
+    const upload = readingButton('upload', '导入音乐、环境音或音效').addClass('tts-bgm-import').on('click', () => file[0].click()).appendTo(popup);
     file.on('change', async () => {
         upload.prop('disabled', true); BGM.error = ''; BGM.changed();
         try { await BGM.importFiles([...file[0].files]); }
         catch (error) { BGM.error = error.message; BGM.changed(); }
         finally { upload.prop('disabled', false); file.val(''); }
     });
+    $('<small class="tts-r-note">').text('演出按文件名匹配，例如 rain.mp3 对应 [ambience: rain]，敲门.wav 对应 [sfx: 敲门]。').appendTo(popup);
     $('<small class="tts-bgm-error" role="status" hidden>').appendTo(popup);
     update(); popup.find('header button').trigger('focus');
     await BGM.init(); update();

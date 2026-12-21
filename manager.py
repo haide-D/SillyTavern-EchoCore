@@ -7,11 +7,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 # 导入配置和路由
-from config import FRONTEND_DIR, init_settings, get_manager_port
+from config import DATA_DIR, FRONTEND_DIR, init_settings, get_manager_port
 from routers import (
     data, tts, system, admin, phone_call, speakers,
-    eavesdrop, continuous_analysis, sovits_installer, themes, workshop, auth, fulltext_audio
+    eavesdrop, continuous_analysis, sovits_installer, themes, workshop, auth, fulltext_audio, open_api, director, diagnostics
 )
+from services.path_security import PathSecurityError, resolve_auto_call_audio, resolve_eavesdrop_audio
 
 # 导入自定义中间件
 from middleware.logging_middleware import LoggingMiddleware
@@ -83,49 +84,43 @@ if os.path.exists(admin_dir):
 else:
     print(f"Warning: 'admin' folder not found at {admin_dir}")
 
-os.makedirs("data/favorites_audio", exist_ok=True)
-app.mount("/favorites", StaticFiles(directory="data/favorites_audio"), name="favorites")
+favorites_audio_dir = os.path.join(DATA_DIR, "favorites_audio")
+os.makedirs(favorites_audio_dir, exist_ok=True)
+app.mount("/favorites", StaticFiles(directory=favorites_audio_dir), name="favorites")
 
 # 挂载主题资源目录
-os.makedirs("data/themes", exist_ok=True)
-app.mount("/api/themes/assets", StaticFiles(directory="data/themes"), name="themes_assets")
+themes_data_dir = os.path.join(DATA_DIR, "themes")
+os.makedirs(themes_data_dir, exist_ok=True)
+app.mount("/api/themes/assets", StaticFiles(directory=themes_data_dir), name="themes_assets")
 
 # 挂载角色自定义本地头像目录
-os.makedirs("data/avatars", exist_ok=True)
-app.mount("/avatars", StaticFiles(directory="data/avatars"), name="avatars")
+avatars_data_dir = os.path.join(DATA_DIR, "avatars")
+os.makedirs(avatars_data_dir, exist_ok=True)
+app.mount("/avatars", StaticFiles(directory=avatars_data_dir), name="avatars")
 
-# 挂载主动电话音频目录 - 使用自定义路由处理中文路径
-from config import init_settings
+# 挂载主动电话音频目录 - 使用自定义路由处理中文路径（严格防目录穿越）
+from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from urllib.parse import unquote
 
 cache_dir = init_settings().get("cache_dir", "Cache")
 auto_call_audio_dir = os.path.join(cache_dir, "auto_phone_calls")
 os.makedirs(auto_call_audio_dir, exist_ok=True)
 
-# 自定义路由处理 URL 编码的中文路径
 @app.get("/auto_call_audio/{speaker_name}/{filename}")
 async def serve_auto_call_audio(speaker_name: str, filename: str):
-    """
-    提供自动电话音频文件
-    
-    手动解码 URL 路径以支持中文字符
-    """
-    # URL 解码
-    speaker_name = unquote(speaker_name)
-    filename = unquote(filename)
-    
-    # 构建文件路径
-    file_path = os.path.join(auto_call_audio_dir, speaker_name, filename)
-    
-    # 检查文件是否存在
-    if not os.path.exists(file_path):
-        from fastapi import HTTPException
+    """提供自动电话音频文件（严格限制在 auto_phone_calls 目录边界内）"""
+    from config import get_current_dirs
+    _, dynamic_cache_dir = get_current_dirs()
+    try:
+        file_path = resolve_auto_call_audio(dynamic_cache_dir, speaker_name, filename)
+    except PathSecurityError:
+        raise HTTPException(status_code=403, detail="非法音频路径访问")
+
+    if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail=f"音频文件不存在: {speaker_name}/{filename}")
-    
-    # 返回文件
+
     return FileResponse(
-        file_path,
+        str(file_path),
         media_type="audio/wav",
         headers={
             "Cache-Control": "public, max-age=3600",
@@ -139,39 +134,27 @@ os.makedirs(eavesdrop_audio_dir, exist_ok=True)
 
 @app.get("/api/audio/eavesdrop/{filename}")
 async def serve_eavesdrop_audio(filename: str):
-    """
-    提供对话追踪音频文件 (支持多路径回退探测，兼容历史已生成音频)
-    """
-    # URL 解码
-    filename = unquote(filename)
-    
-    # 动态获取最新 cache_dir
-    from config import get_current_dirs, DATA_DIR, PLUGIN_ROOT
+    """提供对话追踪音频文件 (安全多目录回退探测，严格防目录穿越)"""
+    from config import get_current_dirs, PLUGIN_ROOT
     _, dynamic_cache_dir = get_current_dirs()
 
-    # 候选路径探测列表
-    candidate_paths = [
-        os.path.join(dynamic_cache_dir, "eavesdrop", filename),
-        os.path.join(eavesdrop_audio_dir, filename),
-        os.path.join(DATA_DIR, "Cache", "eavesdrop", filename),
-        os.path.join(PLUGIN_ROOT, "Cache", "eavesdrop", filename),
-        os.path.join(PLUGIN_ROOT, "data", "Cache", "eavesdrop", filename),
+    candidate_dirs = [
+        os.path.join(dynamic_cache_dir, "eavesdrop"),
+        eavesdrop_audio_dir,
+        os.path.join(DATA_DIR, "Cache", "eavesdrop"),
+        os.path.join(PLUGIN_ROOT, "Cache", "eavesdrop"),
+        os.path.join(PLUGIN_ROOT, "data", "Cache", "eavesdrop"),
     ]
-    
-    file_path = None
-    for candidate in candidate_paths:
-        if os.path.exists(candidate) and os.path.isfile(candidate):
-            file_path = candidate
-            break
+    try:
+        file_path = resolve_eavesdrop_audio(candidate_dirs, filename)
+    except PathSecurityError:
+        raise HTTPException(status_code=403, detail="非法音频路径访问")
 
-    # 检查文件是否存在
     if not file_path:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail=f"音频文件不存在: {filename}")
-    
-    # 返回文件
+
     return FileResponse(
-        file_path,
+        str(file_path),
         media_type="audio/wav",
         headers={
             "Cache-Control": "public, max-age=3600",
@@ -200,6 +183,9 @@ app.include_router(themes.router, prefix="/api/themes", tags=["Themes Management
 app.include_router(workshop.router, prefix="/api", tags=["Presets Workshop"])
 app.include_router(workshop.router, prefix="/api/workshop", tags=["Creative Workshop"])
 app.include_router(auth.router, prefix="/api", tags=["Authentication"])
+app.include_router(open_api.router, tags=["Open API v1"])
+app.include_router(director.router, tags=["AI Director v1"])
+app.include_router(diagnostics.router, prefix="/api/v1", tags=["Diagnostics & Platform"])
 
 
 

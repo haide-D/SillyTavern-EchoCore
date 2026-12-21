@@ -65,17 +65,13 @@ jobs:
         id: release_notes
         if: steps.check_version.outputs.changed == 'true' && steps.check_tag.outputs.exists == 'false'
         run: |
-          # 获取最近的提交信息作为 Release Notes
-          NOTES=$(git log -1 --pretty=format:"%s%n%n%b")
-          
-          # 如果提交信息为空,使用默认信息
-          if [ -z "$NOTES" ]; then
-            NOTES="版本 ${{ steps.get_version.outputs.version }} 发布"
+          NOTES_FILE="RELEASE_NOTES_V${{ steps.get_version.outputs.version }}.md"
+          if [ -s "$NOTES_FILE" ]; then
+            cp "$NOTES_FILE" release_notes.txt
+          else
+            git log -1 --pretty=format:"%s%n%n%b" > release_notes.txt
           fi
-          
-          # 保存到文件(避免多行字符串问题)
-          echo "$NOTES" > release_notes.txt
-      
+
       - name: Create Release
         if: steps.check_version.outputs.changed == 'true' && steps.check_tag.outputs.exists == 'false'
         uses: softprops/action-gh-release@v1

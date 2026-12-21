@@ -1,6 +1,23 @@
 import { hasReadingContent } from './reading_text.js';
+import { parseTagAttributes } from './audio_script.js';
+import { bindGlobalVoice, bubbleVoices } from './card_voices.js';
 
 const BARS_HTML = `<span class='sovits-voice-waves'><span class='sovits-voice-bar'></span><span class='sovits-voice-bar'></span><span class='sovits-voice-bar'></span></span>`;
+const MESSAGE_CONTAINER_SELECTOR = '.mes_text, .message-body, .markdown-content, #chat .mes_text, .mes .text';
+const DEFAULT_SCAN_DEBOUNCE_MS = 120;
+
+function computeHtmlSignature(html) {
+    if (!html) return '0:0';
+    let hash = 2166136261;
+    const len = html.length;
+    const step = len > 512 ? Math.ceil(len / 256) : 1;
+    for (let i = 0; i < len; i += step) {
+        hash ^= html.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    hash ^= html.charCodeAt(len - 1);
+    return `${len}:${(hash >>> 0).toString(16)}`;
+}
 
 // HTML 属性转义函数，防止特殊字符破坏 HTML 结构
 function escapeHtmlAttr(str) {
@@ -19,6 +36,26 @@ export const TTS_Parser = {
      * 外部/扩展格式解析器字典 (formatId -> handler)
      */
     customParsers: new Map(),
+    _scannedSignatures: new WeakMap(),
+    _pendingTargets: new Set(),
+    _scanTimer: null,
+    _isMutating: false,
+    scanDebounceMs: DEFAULT_SCAN_DEBOUNCE_MS,
+    _metrics: {
+        fullScans: 0,
+        incrementalScans: 0,
+        nodesInspected: 0,
+        nodesSkippedUnchanged: 0,
+        nodesMutated: 0,
+    },
+
+    getScanMetrics() {
+        return { ...this._metrics };
+    },
+
+    resetScanCache() {
+        this._scannedSignatures = new WeakMap();
+    },
 
     /**
      * 注册自定义/扩展正文格式解析器 (如双语格式、特殊四字段格式)
@@ -31,38 +68,181 @@ export const TTS_Parser = {
             return;
         }
         this.customParsers.set(formatId, handler);
+        this.resetScanCache();
         console.log(`[TTS_Parser] ✅ 成功注册扩展正文解析器: ${formatId}`);
     },
 
-    init() {
-        console.log("✅ [Parser] DOM 解析器已加载 (ElevenLabs v3/v4 + Observer 模式)");
+    init(onMessagesChanged) {
+        this.onMessagesChanged = onMessagesChanged;
+        console.log("✅ [Parser] DOM 解析器已加载 (Echo Protocol v1 + 增量防抖 Observer 模式)");
         this.startObserver();
         this.bindQuickActionEvents();
     },
 
+    _collectTargetsFromNode(node, bucket) {
+        if (!node) return;
+        const el = node.nodeType === 1 ? node : node.parentElement;
+        if (!el || typeof el.closest !== 'function') return;
+        if (el.closest('.voice-bubble, #tts-bubble-menu, #tts-quick-bind-modal, #tts-emergency-box, .tts-reading-bar')) {
+            return;
+        }
+        const host = el.closest(MESSAGE_CONTAINER_SELECTOR);
+        if (host) {
+            bucket.add(host);
+            return;
+        }
+        if (typeof el.querySelectorAll === 'function') {
+            const nested = el.querySelectorAll(MESSAGE_CONTAINER_SELECTOR);
+            if (nested && nested.length) {
+                for (const item of nested) bucket.add(item);
+            }
+        }
+    },
+
     startObserver() {
         if (this.observer) return;
+        const target = (typeof document !== 'undefined' && document.querySelector('#chat')) || document.body;
+        if (!target) return;
+        this._observerTarget = target;
         this.observer = new MutationObserver((mutations) => {
-            let shouldScan = false;
-            for (let mutation of mutations) {
-                if (mutation.type === 'childList' || mutation.type === 'characterData') {
-                    shouldScan = true;
-                    break;
+            if (this._isMutating) return;
+            const affected = new Set();
+            let foundIframe = false;
+            for (const mutation of mutations) {
+                if (mutation.type === 'characterData') {
+                    this._collectTargetsFromNode(mutation.target, affected);
+                } else if (mutation.type === 'childList') {
+                    // 新消息追加到 #chat 时只处理新增节点，避免遍历整段历史。
+                    if (mutation.target !== this._observerTarget) this._collectTargetsFromNode(mutation.target, affected);
+                    for (const added of mutation.addedNodes || []) {
+                        if (added.nodeType === 1 && added.tagName === 'IFRAME') foundIframe = true;
+                        this._collectTargetsFromNode(added, affected);
+                    }
                 }
             }
-            if (shouldScan) {
-                this._executeScan();
+            if (affected.size > 0) {
+                this.scheduleScan(affected);
+            } else if (foundIframe) {
+                this.scheduleScan(this.scanDebounceMs);
             }
         });
-        this.observer.observe(document.body, {
+        this.observer.observe(target, {
             childList: true,
             subtree: true,
             characterData: true
         });
     },
 
-    scan() {
-        this._executeScan();
+    rebindChatObserver() {
+        if (typeof document === 'undefined') return;
+        const chat = document.querySelector('#chat');
+        if (chat && this._observerTarget !== chat && this.observer) {
+            this.observer.disconnect();
+            this._observerTarget = chat;
+            this.observer.observe(chat, { childList: true, subtree: true, characterData: true });
+        }
+    },
+
+    scheduleScan(delayOrTargets = DEFAULT_SCAN_DEBOUNCE_MS, explicitDelay = null) {
+        let delay = this.scanDebounceMs;
+        if (typeof delayOrTargets === 'number') {
+            delay = delayOrTargets;
+        } else if (delayOrTargets && typeof delayOrTargets[Symbol.iterator] === 'function') {
+            for (const el of delayOrTargets) this._pendingTargets.add(el);
+            if (typeof explicitDelay === 'number') delay = explicitDelay;
+        }
+        if (this._scanTimer) clearTimeout(this._scanTimer);
+        this._scanTimer = setTimeout(() => {
+            this._scanTimer = null;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            const batch = this._pendingTargets.size > 0 ? [...this._pendingTargets] : null;
+            this._pendingTargets.clear();
+            this._executeScan(batch);
+            if (batch && this.onMessagesChanged) {
+                const messages = new Set(batch.map(el => el.closest?.('#chat .mes')).filter(node => node?.isConnected));
+                if (messages.size) this.onMessagesChanged(messages);
+            }
+        }, Math.max(0, Number(delay) || 0));
+    },
+
+    scan(targets = null) {
+        if (this._scanTimer) {
+            clearTimeout(this._scanTimer);
+            this._scanTimer = null;
+        }
+        if (targets === null) {
+            this._pendingTargets.clear();
+        }
+        this._executeScan(targets);
+    },
+
+    /**
+     * 将 Echo Protocol v1 声明式标签 (<echo-say> / <echo-stage> / <echo-voice> / [bgm:] / [sfx:])
+     * 转为与现有气泡一致的可点击语音条，同时隐藏控制性舞台/声线标签避免满屏露出原始标记。
+     */
+    transformEchoProtocolHtml(html, buildBubbleHtml, { isSkippedSpeaker = () => false } = {}) {
+        if (!html || typeof html !== 'string') return html;
+        let out = html;
+
+        // 1. <echo-say speaker="X" emotion="Y">台词</echo-say> (兼容原生与被 Markdown 转义形态)
+        const ECHO_SAY_REGEX = /(?:<|&lt;)echo-say\b([\s\S]*?)(?:>|&gt;)([\s\S]*?)(?:<|&lt;)\/echo-say(?:>|&gt;)/gi;
+        if (ECHO_SAY_REGEX.test(out)) {
+            ECHO_SAY_REGEX.lastIndex = 0;
+            out = out.replace(ECHO_SAY_REGEX, (full, rawAttrs, innerHtml) => {
+                const attrs = parseTagAttributes(rawAttrs);
+                const cleanName = (attrs.speaker || attrs.name || '').trim();
+                const cleanEmotion = (attrs.emotion || 'default').trim() || 'default';
+                const cleanText = String(innerHtml || '').replace(/<[^>]+>|&lt;[^&]+&gt;|&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+                if (!cleanName || !hasReadingContent(cleanText)) {
+                    return innerHtml || '';
+                }
+                const safeSpeaker = escapeHtmlAttr(cleanName);
+                if (isSkippedSpeaker(cleanName)) {
+                    return `<span class="tts-skipped-speaker-marker" data-speaker="${safeSpeaker}" style="display:none;"></span><span class="echo-say-text">${innerHtml}</span>`;
+                }
+                const bubbleHtml = buildBubbleHtml(cleanName, cleanEmotion, cleanText);
+                return `${bubbleHtml}<span class="echo-say-text">${innerHtml}</span>`;
+            });
+        }
+
+        // 2. <echo-stage ... /> 控制性舞台标签 -> 优雅隐藏的轻量标记
+        const ECHO_STAGE_REGEX = /(?:<|&lt;)echo-stage\b([\s\S]*?)(?:\/(?:>|&gt;)|(?:>|&gt;)(?:[\s\S]*?(?:<|&lt;)\/echo-stage(?:>|&gt;))?)/gi;
+        if (ECHO_STAGE_REGEX.test(out)) {
+            ECHO_STAGE_REGEX.lastIndex = 0;
+            out = out.replace(ECHO_STAGE_REGEX, (_, rawAttrs) => {
+                const attrs = parseTagAttributes(rawAttrs);
+                const dataAttrs = ['bgm', 'sfx', 'ambience', 'mood']
+                    .filter(k => attrs[k])
+                    .map(k => `data-${k}="${escapeHtmlAttr(attrs[k])}"`)
+                    .join(' ');
+                return `<span class="echo-stage-marker" ${dataAttrs} style="display:none;" aria-hidden="true"></span>`;
+            });
+        }
+
+        // 3. <echo-voice ... /> 声线配方标签 -> 优雅隐藏
+        const ECHO_VOICE_REGEX = /(?:<|&lt;)echo-voice\b([\s\S]*?)(?:\/(?:>|&gt;)|(?:>|&gt;)(?:[\s\S]*?(?:<|&lt;)\/echo-voice(?:>|&gt;))?)/gi;
+        if (ECHO_VOICE_REGEX.test(out)) {
+            ECHO_VOICE_REGEX.lastIndex = 0;
+            out = out.replace(ECHO_VOICE_REGEX, (_, rawAttrs) => {
+                const attrs = parseTagAttributes(rawAttrs);
+                const speakerAttr = attrs.speaker ? `data-speaker="${escapeHtmlAttr(attrs.speaker)}"` : '';
+                return `<span class="echo-voice-marker" ${speakerAttr} style="display:none;" aria-hidden="true"></span>`;
+            });
+        }
+
+        // 4. 行内舞台简写 [bgm: rain_night] / [sfx: knock] / [ambience: ...] / [mood: ...]
+        // 跳过任意 HTML 标签及属性内部，避免误伤 data-text 等属性值
+        const INLINE_STAGE_REGEX = /(<[^>]+>)|\[(bgm|sfx|ambience|mood)\s*[:：]\s*([^\]\n<]+)\]/gi;
+        if (/\[(bgm|sfx|ambience|mood)\s*[:：]\s*[^\]\n<]+\]/i.test(out)) {
+            out = out.replace(INLINE_STAGE_REGEX, (full, htmlTag, kind, val) => {
+                if (htmlTag) return htmlTag;
+                const cleanKind = kind.toLowerCase();
+                const cleanVal = escapeHtmlAttr(val.trim());
+                return `<span class="echo-stage-marker" data-${cleanKind}="${cleanVal}" style="display:none;" aria-hidden="true"></span>`;
+            });
+        }
+
+        return out;
     },
 
     /**
@@ -267,18 +447,7 @@ export const TTS_Parser = {
             }
 
             try {
-                if (window.TTS_API && typeof window.TTS_API.bindCharacter === 'function') {
-                    await window.TTS_API.bindCharacter(speakerName, selectedModel);
-                }
-
-                if (!CACHE.mappings) CACHE.mappings = {};
-                CACHE.mappings[speakerName] = selectedModel;
-
-                // 从跳过列表中移除 (若存在)
-                if (window.TTS_PromptInjector) {
-                    window.TTS_PromptInjector.unskipSpeaker(speakerName);
-                    window.TTS_PromptInjector.refreshAndInject();
-                }
+                await bindGlobalVoice(speakerName, selectedModel);
 
                 if (window.TTS_Utils && window.TTS_Utils.showNotification) {
                     window.TTS_Utils.showNotification(`成功绑定 "${speakerName}" -> "${selectedModel}"`, 'info');
@@ -313,10 +482,15 @@ export const TTS_Parser = {
                     $btn.removeClass('loading');
                     $btn.attr('data-status', 'ready');
                     $btn.attr('data-audio-url', CACHE.audioMemory[key]);
+                    if (CACHE.audioFilenames?.[key]) $btn.attr('data-server-filename', CACHE.audioFilenames[key]);
 
                     if (window.TTS_Parser.htmlCache && window.TTS_Parser.htmlCache[key]) {
                         delete window.TTS_Parser.htmlCache[key];
                     }
+                } else if (key && !CACHE.pendingTasks?.has(key)) {
+                    // Several bubbles can share one task, including bubbles
+                    // rendered after synthesis started.
+                    $btn.removeClass('loading').attr('data-status', 'waiting');
                 }
             });
         };
@@ -335,22 +509,29 @@ export const TTS_Parser = {
         }
     },
 
-    _executeScan() {
+    _executeScan(targetElements = null) {
         const CACHE = window.TTS_State ? window.TTS_State.CACHE : {};
         const TTS_Utils = window.TTS_Utils;
         const Scheduler = window.TTS_Scheduler;
 
         if (CACHE.settings && CACHE.settings.enabled === false) return;
+        if (this._isMutating) return;
+
+        const isIncremental = Array.isArray(targetElements) && targetElements.length > 0;
+        if (isIncremental) this._metrics.incrementalScans++;
+        else this._metrics.fullScans++;
 
         const isIframeMode = CACHE.settings && CACHE.settings.iframe_mode === true;
         const currentCSS = TTS_Utils ? TTS_Utils.getStyleContent() : '';
         const activeStyle = (CACHE.settings && CACHE.settings.bubble_style) || localStorage.getItem('tts_bubble_style') || 'default';
 
+        const routes = bubbleVoices();
         // 辅助函数：构建语音条 HTML
         const buildBubbleHtml = (cleanName, cleanEmotion, cleanText) => {
             if (!hasReadingContent(cleanText)) return '';
-            const isBound = Boolean(CACHE.mappings && CACHE.mappings[cleanName]);
-            const key = Scheduler.getTaskKey(cleanName, cleanText, cleanEmotion);
+            const { charName, voiceOverride } = routes.resolve(cleanName);
+            const isBound = Boolean(voiceOverride);
+            const key = Scheduler.getTaskKey(charName, cleanText, cleanEmotion, voiceOverride);
             let status = 'waiting';
             let dataUrlAttr = '';
             let loadingClass = '';
@@ -422,6 +603,11 @@ export const TTS_Parser = {
                 }
             }
 
+            // 0.5 解析 Echo Protocol v1 声明式标签 (<echo-say> / <echo-stage> / <echo-voice> / [bgm:] / [sfx:])
+            modifiedHtml = TTS_Parser.transformEchoProtocolHtml(modifiedHtml, buildBubbleHtml, {
+                isSkippedSpeaker: checkSkipped
+            });
+
             // 1. 解析 [新角色, New] 或 【新角色, new】 -> 渲染发现态交互卡片
             const NEW_SPEAKER_REGEX = /[\[【]([^\],:【】\[\]\n]{1,30})\s*[,，]\s*(?:New|new)[\]】](?:\s*[:：]?\s*([^[\n<]+))?/gi;
             if (NEW_SPEAKER_REGEX.test(modifiedHtml)) {
@@ -442,7 +628,7 @@ export const TTS_Parser = {
 
                     // [人物, New] 只表示本轮提示词没有列出该人物，并不代表本地没有音色绑定。
                     // 若全局已绑定，转为默认情绪标签，让本轮生成后的气泡直接复用该音色。
-                    if (CACHE.mappings && CACHE.mappings[cleanSpeaker]) {
+                    if (routes.resolve(cleanSpeaker).voiceOverride) {
                         return `[${cleanSpeaker}, default]${textPart}`;
                     }
 
@@ -464,7 +650,7 @@ export const TTS_Parser = {
             let matchedV3 = false;
 
             // 获取已知角色列表用于白名单与优先级匹配
-            const knownSpeakers = new Set();
+            const knownSpeakers = new Set(routes.names.map(name => name.toLowerCase()));
             if (CACHE.mappings) {
                 Object.keys(CACHE.mappings).forEach(k => {
                     if (k && k.trim()) knownSpeakers.add(k.trim().toLowerCase());
@@ -599,20 +785,54 @@ export const TTS_Parser = {
             document.body.setAttribute('data-bubble-style', activeStyle);
         }
 
-        // 扫描主界面消息容器
-        $('.mes_text, .message-body, .markdown-content, #chat .mes_text, .mes .text').each(function () {
-            const $this = $(this);
+        // 扫描主界面消息容器（增量模式仅处理变更节点；全量模式也会跳过签名未变的历史消息）
+        const mappingVersion = CACHE.mappings ? Object.keys(CACHE.mappings).length : 0;
+        const parserVersion = this.customParsers ? this.customParsers.size : 0;
+        const scanSingleContainer = (el) => {
+            if (!el || el.isConnected === false) return;
+            this._metrics.nodesInspected++;
+            const $this = $(el);
             const html = $this.html();
-            if (!html || (!html.includes('[') && !html.includes('【') && !html.includes('tts-skipped-speaker-marker'))) return;
+            if (!html) return;
+
+            const sig = `${mappingVersion}:${parserVersion}:${computeHtmlSignature(html)}`;
+            if (this._scannedSignatures.get(el) === sig) {
+                this._metrics.nodesSkippedUnchanged++;
+                return;
+            }
+
+            const hasMarker = html.includes('[') || html.includes('【') || html.includes('tts-skipped-speaker-marker')
+                || html.includes('<echo-') || html.includes('&lt;echo-') || parserVersion > 0;
+            if (!hasMarker) {
+                this._scannedSignatures.set(el, sig);
+                return;
+            }
 
             const newHtml = parseTextToBubbles(html);
             if (newHtml !== html) {
-                $this.html(newHtml);
+                this._isMutating = true;
+                try {
+                    $this.html(newHtml);
+                } finally {
+                    this._isMutating = false;
+                }
+                this._metrics.nodesMutated++;
+                this._scannedSignatures.set(el, `${mappingVersion}:${parserVersion}:${computeHtmlSignature(newHtml)}`);
                 if (CACHE.settings && CACHE.settings.auto_generate) {
                     setTimeout(() => Scheduler.scanAndSchedule(), 100);
                 }
+            } else {
+                this._scannedSignatures.set(el, sig);
             }
-        });
+        };
+
+        if (isIncremental) {
+            for (const el of targetElements) scanSingleContainer(el);
+        } else {
+            $(MESSAGE_CONTAINER_SELECTOR).each(function () {
+                scanSingleContainer(this);
+            });
+        }
 
         // 扫描所有 iframe (严格受 iframe_mode 开关控制，默认不侵入其他扩展 iframe)
         if (isIframeMode) {
@@ -633,16 +853,8 @@ export const TTS_Parser = {
                     if (!body.data('tts-event-bound')) {
                         window.TTS_Events?.bindBubbleMenuGestures?.(body, this);
                         body.on('click', '.voice-bubble', function (e) {
-                            if (window.TTS_Events?.consumeBubbleLongPressClick?.(this, e)) return;
                             e.stopPropagation();
-                            const $this = $(this);
-                            window.top.postMessage({
-                                type: 'play_tts',
-                                key: $this.attr('data-key'),
-                                text: $this.attr('data-text'),
-                                charName: $this.attr('data-voice-name'),
-                                emotion: $this.attr('data-voice-emotion')
-                            }, '*');
+                            window.TTS_Events?.handleBubbleClick?.(e);
                         });
                         body.data('tts-event-bound', true);
                     }
@@ -652,7 +864,7 @@ export const TTS_Parser = {
                     targets.each(function () {
                         const $this = $(this);
                         const html = $this.html();
-                        if (!html || (!html.includes('[') && !html.includes('【') && !html.includes('tts-skipped-speaker-marker'))) return;
+                        if (!html || (!html.includes('[') && !html.includes('【') && !html.includes('tts-skipped-speaker-marker') && !html.includes('<echo-') && !html.includes('&lt;echo-'))) return;
                         const newHtml = parseTextToBubbles(html);
                         if (newHtml !== html) {
                             $this.html(newHtml);

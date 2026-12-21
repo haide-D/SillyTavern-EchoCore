@@ -1,78 +1,119 @@
-# SillyTavern-EchoCore
+# EchoCore (SillyTavern-EchoCore)
 
-> **The All-in-One Immersive Voice OS & Multi-Provider Hub for SillyTavern**  
+> **AI Auto-Directed Dubbing & Open Immersive Voice Runtime for SillyTavern**
 > *(Formerly known as: SillyTavern-GPT-SoVITS)*
 
 [**English**](./README_EN.md) | [**简体中文**](./README.md)
 
-![License](https://img.shields.io/badge/license-MIT-blue) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple) ![Status](https://img.shields.io/badge/status-Feature_Complete_%7C_Maintenance-brightgreen)
+## Listening across messages
 
-> 📢 **【Project Status & Rebranding Announcement / Maintenance Mode】**  
-> After months of continuous evolution, this project has outgrown its origin as a single-model connector and transformed into a full-fledged **Immersive Voice Operating System & Multi-Provider Ecosystem (MiniMax / ElevenLabs / Doubao / GPT-SoVITS, etc.)** featuring **microkernel plugin architecture**, **5 flagship themes**, and a **Creative Workshop**. It is now officially rebranded as **SillyTavern-EchoCore**.  
-> 
-> The project has officially transitioned into **Feature Complete & Maintenance Mode**. Moving forward, focus will be directed toward core stability and upstream compatibility. Community developers are warmly welcomed to build upon the open microkernel hooks.
+Choose a narrator in reading settings. Open the sound bar menu on an assistant message and choose **从这里听** to start or **继续听** to resume. Saved audio resumes by time, synthesized speech by segment. Reading settings control speed, dialogue filtering and whether to read user messages. Select **本卡声音** for voice previews, per-card voices and aliases. During segment playback, select the speaker to edit a single line.
 
-This is a comprehensive full-stack voice middleware and interaction operating system tailored for **SillyTavern**.
+Experimental live dialogue starts synthesizing closed `<echo-say>` lines during a normal one-on-one reply. New installations start in lightweight mode with rule-based narration. Switch to full mode and reload for the phone, workshop, background interactions and prompt injection.
 
-It is far more than a simple TTS connector. It features a full-stack architecture with a Python Fast-API backend manager and a vanilla JS frontend extension, providing zero-latency audio caching, dynamic model switching, and **12 highly customizable immersive voice bubble UI themes**.
+**Latest Release: v4.0.0** — Evolved into an open voice & immersion runtime with **tag-free AI Auto-Director dubbing**, **modular open APIs for character cards, presets & scripts**, and **lightweight on-demand Python runtime setup**.
+
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE) ![Version](https://img.shields.io/badge/version-4.0.0-brightgreen) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple)
+
+**Noncommercial use only.** Starting with 4.0, EchoCore's own code is available under [PolyForm Noncommercial 1.0.0](./LICENSE). When sharing copies or modifications, include the terms or their URL and keep the `Required Notice:` attribution. Earlier MIT releases and third-party components retain their original licenses.
+
+> 🚀 **【EchoCore v4.0 Positioning】**
+> EchoCore has evolved from a multi-provider TTS connector into an **AI Auto-Dubbing & Open Voice Interaction Runtime** for **SillyTavern**:
+> - **Tag-Free AI Auto-Director**: Turn ordinary chat messages into immersive multi-speaker audio dramas without manually forcing `<tts-body>` or emotion tags, while keeping 100% verbatim text fidelity;
+> - **Open Modular Voice Interfaces**: Expose declarative text protocols, native STScript slash commands, the `window.EchoCore` JS SDK, and backend `/api/v1/*` Open APIs so **character cards, system prompt presets, scripts, and other extensions** can directly invoke EchoCore;
+> - **Lightweight On-Demand Runtime**: Heavy bundled `runtime/` binaries are removed from Git tracking; local launchers reuse existing Python 3.10+ installations and only download a lightweight embedded runtime on demand when missing.
+
+It features a high-performance Python FastAPI backend manager and a zero-build vanilla ES6 modular frontend extension, uniting **cloud & local TTS providers (ElevenLabs / MiniMax / Fish Audio / Doubao / GPT-SoVITS, etc.)**, **AI Auto-Director**, **Creative Workshop**, **flagship immersive themes**, **non-blocking async queuing**, smart audio caching, and **12 customizable voice bubble UI themes**.
+
+---
+
+## ✨ EchoCore 4.0 Highlights
+
+### 1. 🎬 Tag-Free AI Auto-Director (100% Verbatim Fidelity)
+* **Zero-Tag Reading**: Ordinary chat replies and historical messages without `<tts-body>` or `[Speaker, Emotion]` markup can be automatically directed into multi-speaker scripts. Tagged messages continue to use zero-cost deterministic rule parsing.
+* **Deterministic Segmentation + Lightweight Acting**: Deterministic code splits and locks the exact original text first; a lightweight LLM only assigns speaker, emotion, and delivery hints per segment ID. Supports both **EchoCore backend LLM** and reusing **SillyTavern's active connection**.
+* **Script Drawer & Per-Line Re-Dubbing**: Analyzed scripts are persisted in SQLite by chat, message, swipe and text version, letting you open the Script Drawer to adjust any single line's speaker or emotion and re-synthesize only that line.
+
+### 2. 🔌 Open Voice Interfaces for Character Cards, Presets & Scripts (Open Interface v1)
+* **Declarative Protocol (Echo Protocol v1)**: Use `<echo-say speaker="Alice" emotion="whisper">Stay quiet...</echo-say>` and stage cues `[bgm: rain_night]` / `[sfx: knock]` in system prompt presets or character cards, with full backward compatibility for `[Speaker, Emotion] "dialogue"`.
+* **Native STScript Slash Commands**: Call `/echo-say`, `/echo-play`, `/echo-direct`, `/echo-bgm`, `/echo-sfx`, `/echo-call`, and `/echo-stop` directly from SillyTavern macros, Quick Replies, and STScripts.
+* **`window.EchoCore` v1 SDK** lets extensions on the same page play scripts and subscribe to `speech:start` and `speech:end` events.
+* **Backend REST Open API (`/api/v1/*`)**: Integrate external tools or desktop companions via `/api/v1/health`, `/api/v1/voices`, `/api/v1/tts/speak`, and `/api/v1/director/*`.
+* 📖 **Integration Guide**: See **[EchoCore Open API & Creator Integration Guide (`docs/EchoCore_Open_API_Guide.md`)](./docs/EchoCore_Open_API_Guide.md)**.
+
+### 3. ⚡ On-Demand Lightweight Runtime, 3-Step Wizard & Performance Governance
+* **Lightweight Repo & On-Demand Runtime**: `runtime/` is no longer committed to Git. `start.bat` checks `runtime\python\python.exe`, `.venv\Scripts\python.exe`, and system Python 3.10+ first; only if none are available does it invoke `setup_runtime.bat --auto` to download the lightweight embedded Python archive (~15MB) with automatic PyPI mirror fallback.
+* **3-Step First-Run Setup Wizard**: Connectivity self-check → Director LLM source selection → TTS provider & narrator voice setup with instant demo playback.
+* **Full-text audio** uses a single browser WAV merge and upload. Batch lookups restore up to 200 recordings per request and account for script revisions.
+
+---
+
+## 🚀 Installation & Quick Start
+
+### Step 1: Clone the Extension into SillyTavern (Default `main` Branch)
+Clone the default `main` branch directly into your SillyTavern extensions folder:
+```bash
+cd SillyTavern/data/default-user/extensions/
+git clone https://github.com/haide-D/SillyTavern-EchoCore.git SillyTavern-GPT-SoVITS
+```
+> 💡 The repository is lightweight with no bundled `runtime/` binaries, while preserving backward-compatible extension folder naming and `st_direct_tts` settings keys.
+
+### Step 2: Start the EchoCore Backend (On-Demand Runtime)
+Inside the `SillyTavern-GPT-SoVITS` directory:
+* **Windows**: Double-click `start.bat`
+  * Reuses `runtime\python\python.exe`, `.venv\Scripts\python.exe`, or system Python 3.10+ automatically without downloading anything. Only if Python 3.10+ is missing will it automatically run `setup_runtime.bat --auto` to download the lightweight embedded Python runtime (~15MB zip) and install dependencies.
+* **Linux / macOS / Termux**: Run `./start.sh` (requires Python 3.10+).
+
+### Step 3: Configure & Upgrade
+1. Open the Admin Dashboard at `http://localhost:3000/admin` to configure your TTS providers (ElevenLabs, MiniMax, Fish Audio, Doubao, or local GPT-SoVITS).
+2. Refresh SillyTavern and complete the 3-step onboarding wizard or click the floating orb to start using EchoCore.
+3. **Upgrading from 3.x**. Back up `data/`, `system_settings.json` and `character_mappings.json`. Stop the backend to release the bundled Python files. Use **Check for Updates** in SillyTavern or run `git pull --ff-only origin main` in the extension directory. Restart the backend, refresh SillyTavern and check for **v4.0.0** in the dashboard.
 
 ---
 
 ## 🚀 Architecture & Feature Branches
 
-This project is built with a highly **modular and extensible** architecture. The core engine handles TTS stability and frontend visuals, while advanced, cutting-edge capabilities are developed in independent branches to ensure system scalability and decoupling:
+This project is built with a highly **modular and extensible** zero-build architecture:
 
-* **`main` branch**: The stable core engine, including model management, UI bubble rendering, and smart hashing cache mechanisms.
-* **`fe_RealTime` branch**: 🔥 **Ultra-low Latency Real-time Voice Chat**. Built with WebSockets and VAD (Voice Activity Detection), this branch brings real-time, interruptible streaming voice conversations designed for highly immersive AI interactions.
-* **`fe_tg_bot` branch**: 🤖 **Telegram Bot Integration**. Seamlessly connects the core AI engine to the Telegram Bot API, allowing remote interactions, scheduling, and complex state machine management via a Telegram client.
+* **`main` branch**: 🔥 **Active Flagship Branch (EchoCore v4.0+)**. Includes AI Auto-Director, Open Interface v1 (`window.EchoCore`, STScript, `/api/v1/*`), Creative Workshop, flagship themes, multi-provider strategy architecture, and smart audio caching.
+* **`fe_RealTime` branch**: 🎙️ **Ultra-low Latency Real-time Voice Chat**. Built with WebSockets and VAD (Voice Activity Detection) for interruptible streaming voice conversations.
+* **`fe_tg_bot` branch**: 🤖 **Telegram Bot Integration**. Connects the core engine to the Telegram Bot API for remote interactions and scheduling.
 
 ---
 
 ## ✨ Core Features
 
 ### 🎛️ Admin Dashboard
-* **📊 System Dashboard**: Access `http://localhost:3000/admin-ui` to monitor system status, memory cache, and version info.
+* **📊 System Dashboard**: Access `http://localhost:3000/admin` to monitor system status, audio cache, and version info.
 * **🤖 Model Management**: Visually manage and upload GPT/SoVITS `.pth` and `.ckpt` weights directly from the browser.
 * **🎵 Reference Audio Manager**: Play, rename, batch-modify emotion prefixes, and delete audio files online without manually touching the file system.
-* **⚙️ System Settings**: Tweak config parameters seamlessly in the web UI.
+* **⚙️ System Settings & Prompt Presets**: Configure providers, reverse proxy HTTPS endpoints, custom ports, and per-provider prompt presets seamlessly in the web UI.
 
-### 🔄 Auto-Update System 
+### 🔄 Auto-Update System
 * **Version Detection**: Automatically checks GitHub for the latest releases.
 * **One-Click Update**: Supports automatic `git pull` or ZIP downloads for smart user upgrades.
-* **Smart Processing**: Automatically stashes local changes, cleans tracking files, and restarts services.
+* **Smart Migration Protection**: Safely migrates legacy tracked `data/` and `runtime/` paths out of the Git index without deleting running local files, auto-stashes local edits, and restarts services cleanly.
 
 ### 🎧 Ultimate Audiovisual Experience
-* **Immersive Voice Bubbles**: Generates iMessage/Messenger-style voice bars next to chat messages, complete with dynamic waveforms and duration displays.
-* **🎨 12 Built-in Themes**: From Cyberpunk and Steampunk to Kawaii and Minimalist. Switch themes instantly.
-* **🖼️ CSS Iframe Injection**: Exclusive support for "Iframe Mode", perfectly injecting styles into heavily customized SillyTavern aesthetic cards.
+* **Immersive Voice Bubbles & Full-Text Relay**: Generates voice bars next to chat messages with waveforms and supports full-text narration, paragraph relay playback, and built-in per-chat BGM controls.
+* **🎨 12 Built-in Bubble Styles & Flagship Themes**: From Immortal Sword and Sakura Elegance to Cyberpunk Edgerunners and Deathly Hallows.
+* **Embedded chat styling** supports speech bubbles in accessible same-origin frames when enabled.
 
 ### 🤖 Automation & Performance
 * **Dynamic Model Switching**: Automatically switches GPT and SoVITS weights based on the speaking character.
-* **⚡ Smart MD5 Caching**: Generates a unique hash (Text + Emotion + Reference + Prompt). Cache hits result in 0ms delay and ZERO GPU usage.
-* **🔄 FIFO Task Queue**: Built-in queue scheduler prevents concurrent request VRAM overflow. Background silent generation, foreground smooth reading.
+* **⚡ Smart Hash Caching**: Cache hits result in near-zero latency and zero GPU/API usage.
+* **🔄 Non-Blocking Async Queue**: Built-in queue scheduler prevents concurrent local VRAM overflow while allowing parallel cloud synthesis.
 
-### 🧠 Live Character Engine (v2.0+)
-* **4D Character Analysis**: Continuously analyzes chat context using LLMs, tracking characters across physical, emotional, cognitive, and social dimensions.
-* **Dynamic Action Triggers**: The engine evaluates potential actions (e.g., initiating a phone call, whispering, leaving) based on urgency and emotional intensity.
-
-### 📞 Smart Phone Call System (v2.0+)
-* **LLM-Driven Incoming Calls**: The analysis engine dynamically decides when, who, and why to trigger an incoming phone call based on the plot.
-* **Multi-Scenario Support**: Emergency SOS, casual greetings, emotional venting, etc.
-* **Seamless UI Integration**: Call content is synthesized via GPT-SoVITS and displayed beautifully in the chat interface.
-
-### 👂 Eavesdrop System (v2.0+)
-* **Private Whispers**: Trigger the "Eavesdrop" function to generate private conversations between multiple characters in the scene.
-* **Multi-Speaker Synthesis**: Automatically identifies each speaker and uses their respective TTS models.
-* **Synchronized Subtitles**: Generates precise timeline subtitles with scrolling highlights.
-
-### 📡 Remote & Cross-Device
-* **📱 Mobile/Remote Mode**: Run the heavy backend on your PC while enjoying the SillyTavern UI smoothly on your smartphone browser.
+### 🧠 Live Character Engine, Smart Calls & Creative Workshop
+* **🎨 Creative Workshop**: Customize incoming phone calls and private eavesdrop scenarios with JSON presets, AI script generation, dynamic variable slots (`{{speaker}}`, `{{user_name}}`, `{{context}}`), and one-click transcript engraving into chat history.
+* **📞 Smart Phone Call System & 👂 Eavesdrop System**: Multi-speaker synthesis with synchronized scrolling subtitles.
+* **📡 Remote & Cross-Device**: Run the backend on your PC or server while enjoying SillyTavern smoothly from your smartphone browser, with full HTTPS/WSS reverse proxy support.
 
 ---
 
 ## 🎨 Visual Styles
 
-12 meticulously crafted CSS themes are built-in, ready to adapt to any Roleplay scenario:
+12 meticulously crafted CSS voice bubble styles are built-in, ready to adapt to any roleplay scenario:
 * 🌿 **Minimalist Green** (Default)
 * 💎 **Kawaii Glassmorphism**
 * ⚡ **Cyberpunk Neon**
@@ -90,43 +131,23 @@ This project is built with a highly **modular and extensible** architecture. The
 
 ## 💡 Architecture Details (How it Works)
 
-To guarantee lightning-fast response times and protect GPU resources, this project employs multi-layer optimization:
+To guarantee fast response times and protect GPU/API resources, EchoCore employs multi-layer optimization:
 
-### 1. Smart MD5 Caching
-`Hash = MD5(Text Content + Emotion Tag + Reference Path + Prompt)`
+### 1. Smart Audio Caching
 * **Memory/Disk Dual Check**: RAM priority, Disk fallback.
-* **0 GPU Footprint**: Cache hits completely bypass the GPU, reducing response time to < 10ms.
+* **Zero Redundant Synthesis**: Cache hits bypass GPU/cloud synthesis immediately.
 
-### 2. Auto Pre-generation & Queuing
-* **Silent Parsing**: Parses `[TTSVoice]` tags from AI replies in the background.
-* **FIFO Pipeline**: Tasks are processed sequentially to avoid CUDA Out-Of-Memory errors.
-* **Seamless UX**: By the time the user finishes reading the text and clicks the bubble, the audio is already generated.
+### 2. Unified `AudioScript` Pipeline & Queuing
+* **Rule + AI Auto-Director**: Normalizes tagged replies, tag-free AI-directed text, declarative Echo Protocol, and external SDK calls into a single `AudioScript` schema.
+* **Non-Blocking Pipeline**: Local models switch serially to prevent CUDA OOM, while cloud providers prepare upcoming segments ahead of playback.
 
 ### 3. Database Persistence
-* **SQLite Database**: Saved voice clips are persistently stored via SQLite.
-* **Fingerprinting**: Uses Message ID and Content Hash `m{mesid}_{content_hash}` for precise data matching.
+* **SQLite Database**: Persistently stores saved voice clips, full-text recordings (`data/fulltext_audio/`), and AI-directed scripts (`audio_scripts`) keyed by chat, message, swipe and text version.
 
 ---
 
-## 🚀 Installation & Usage
+## 🤝 Documentation & Community
+* **🔌 Open Interface & Creator Guide**: [docs/EchoCore_Open_API_Guide.md](./docs/EchoCore_Open_API_Guide.md)
+* **💬 Community**: [Discord](https://discord.gg/eVYQk6BvSC)
 
-*(Please refer to the Chinese documentation or the standard SillyTavern extension installation process for detailed instructions).*
-
----
-
-## ☕ Author's Note & Epilogue
-
-> *"Code is a sequence of cold characters, but the passion for creation was once incandescent."*
-
-This project started from a simple dream: to give SillyTavern characters warm, expressive, and living voices. From an early Python script to a mature v3.2 flagship ecosystem with 5 themes, creative workshop, and an asynchronous microkernel, it reflects countless late nights and weekends of dedicated craftsmanship.
-
-**This open-source journey has fulfilled its greatest mission**: bringing an immersive audiovisual experience to thousands of users while marking a meaningful chapter of architectural exploration and personal growth.
-
-As my personal schedule and work priorities shift, active community support will be concluded. **With the microkernel registration mechanism now fully open, the future possibilities are in the capable hands of the community.**
-
-Heartfelt thanks to everyone who provided authentic support, feedback, and Stars along the way.
-
-**May this codebase continue to illuminate your roleplaying worlds with the magic of voice. Wishing you all the best! ✨**
-
-— *haide-D (Project Creator & Lead Maintainer)*
-
+Character card authors, preset creators, and community developers are warmly invited to build upon EchoCore 4.0's open voice interfaces, microkernel hooks, and theme specification! ✨

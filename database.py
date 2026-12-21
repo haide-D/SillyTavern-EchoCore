@@ -3,8 +3,9 @@ import json
 import os
 from threading import Lock
 from typing import List, Optional, Dict, Any
+from config import DATA_DIR
 
-DB_FILE = "data/favorites.db"
+DB_FILE = os.path.join(DATA_DIR, "favorites.db")
 
 class DatabaseManager:
     _instance = None
@@ -18,13 +19,23 @@ class DatabaseManager:
             return cls._instance
 
     def _get_connection(self):
-        return sqlite3.connect(DB_FILE, check_same_thread=False)
+        conn = sqlite3.connect(DB_FILE, timeout=15.0, check_same_thread=False)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            pass
+        return conn
 
     def _init_db(self):
-        """初始化数据库表结构"""
+        """初始化数据库表结构并开启 WAL 并发模式"""
         os.makedirs(os.path.dirname(DB_FILE), exist_ok=True)
         conn = self._get_connection()
         cursor = conn.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
         
         # 创建 favorites 表
         cursor.execute('''
@@ -196,8 +207,23 @@ class DatabaseManager:
             cursor.execute("ALTER TABLE continuous_analysis ADD COLUMN trigger_reason TEXT")
             cursor.execute("ALTER TABLE continuous_analysis ADD COLUMN character_left TEXT")
 
+        # 创建 audio_scripts 表 - AI 自动导演与统一剧本持久化
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS audio_scripts (
+                message_hash TEXT PRIMARY KEY,
+                chat_id TEXT DEFAULT '',
+                message_id INTEGER,
+                source TEXT DEFAULT 'ai_director',
+                script_json TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_audio_scripts_chat
+            ON audio_scripts(chat_id, message_id)
+        ''')
 
-        
         conn.commit()
         conn.close()
 
@@ -1081,4 +1107,123 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    # ==================== 统一剧本 (AudioScript) 持久化方法 ====================
 
+    def get_audio_script_versions(self, script_ids: List[str]) -> Dict[str, str]:
+        if not script_ids:
+            return {}
+        conn = self._get_connection()
+        try:
+            placeholders = ",".join("?" for _ in script_ids)
+            rows = conn.execute(
+                f"SELECT message_hash, updated_at FROM audio_scripts WHERE message_hash IN ({placeholders}) "
+                "AND source IN ('ai_director', 'user_edited')",
+                script_ids)
+            return dict(rows)
+        finally:
+            conn.close()
+
+    def get_audio_script(self, message_hash: str) -> Optional[Dict[str, Any]]:
+        """根据 message_hash 获取已持久化的 AudioScript"""
+        if not message_hash:
+            return None
+
+        conn = self._get_connection()
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                'SELECT message_hash, chat_id, message_id, source, script_json, created_at, updated_at '
+                'FROM audio_scripts WHERE message_hash = ?',
+                (message_hash,)
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            try:
+                script = json.loads(row["script_json"])
+            except Exception:
+                return None
+
+            if not isinstance(script, dict):
+                return None
+
+            script.setdefault("version", "1.0")
+            script.setdefault("script_id", row["message_hash"])
+            script.setdefault("chat_id", row["chat_id"] or "")
+            if script.get("message_id") is None and row["message_id"] is not None:
+                script["message_id"] = row["message_id"]
+            script.setdefault("source", row["source"] or "ai_director")
+            if not script.get("updated_at") and row["updated_at"]:
+                script["updated_at"] = str(row["updated_at"])
+            return script
+        finally:
+            conn.close()
+
+    def save_audio_script(
+        self,
+        message_hash: str,
+        script_dict: Dict[str, Any],
+        chat_id: str = '',
+        message_id: Optional[int] = None,
+        source: str = 'ai_director',
+        *,
+        preserve_edits: bool = False,
+    ) -> Dict[str, Any]:
+        """新增或覆盖保存 AudioScript"""
+        if not message_hash:
+            raise ValueError("message_hash 不能为空")
+        if not isinstance(script_dict, dict):
+            raise ValueError("script_dict 必须为字典对象")
+
+        payload = dict(script_dict)
+        payload.setdefault("version", "1.0")
+        payload["script_id"] = message_hash
+        eff_chat_id = chat_id if chat_id is not None else str(payload.get("chat_id") or "")
+        eff_message_id = message_id if message_id is not None else payload.get("message_id")
+        eff_source = source or payload.get("source") or "ai_director"
+        payload["chat_id"] = eff_chat_id
+        payload["message_id"] = eff_message_id
+        payload["source"] = eff_source
+
+        script_json = json.dumps(payload, ensure_ascii=False)
+
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute('''
+                INSERT INTO audio_scripts (
+                    message_hash, chat_id, message_id, source, script_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+                ON CONFLICT(message_hash) DO UPDATE SET
+                    chat_id = excluded.chat_id,
+                    message_id = excluded.message_id,
+                    source = excluded.source,
+                    script_json = excluded.script_json,
+                    updated_at = excluded.updated_at
+                WHERE NOT ? OR audio_scripts.source != 'user_edited'
+            ''', (message_hash, eff_chat_id, eff_message_id, eff_source, script_json, payload.get("updated_at"), preserve_edits))
+            if not cursor.rowcount:
+                # 模型返回前用户已改过剧本，在同一事务内读取胜出的版本。
+                row = cursor.execute("SELECT script_json FROM audio_scripts WHERE message_hash = ?", (message_hash,)).fetchone()
+                payload = json.loads(row[0])
+            conn.commit()
+            return payload
+        finally:
+            conn.close()
+
+    def delete_audio_script(self, message_hash: str) -> bool:
+        """删除指定 message_hash 的持久化剧本，返回是否实际删除"""
+        if not message_hash:
+            return False
+
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute('DELETE FROM audio_scripts WHERE message_hash = ?', (message_hash,))
+            deleted = cursor.rowcount > 0
+            conn.commit()
+            return deleted
+        finally:
+            conn.close()

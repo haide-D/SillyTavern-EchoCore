@@ -15,22 +15,22 @@ import { TTS_Scheduler } from './frontend/js/scheduler.js';
 import { TTS_Events } from './frontend/js/events.js';
 import { TTS_Reading } from './frontend/js/reading_controller.js';
 import * as TTS_Templates from './frontend/js/ui_templates.js';
-import { SpeakerManager } from './frontend/js/speaker_manager.js';
 
 import { TTS_UI } from './frontend/js/ui_main.js';
 import './frontend/js/ui_dashboard.js';  // 导入 ui_dashboard.js 以加载事件绑定函数
-import { LLM_Client } from './frontend/js/llm_client.js';
-import { TTS_Mobile } from './frontend/js/mobile_ui.js';
-import { ThemeEngine } from './frontend/js/theme_engine.js';
-import { WebSocketManager } from './frontend/js/websocket_manager.js';
-import { ChatEventListener } from './frontend/js/chat_event_listener.js';
-import { ThemeTesterUI } from './frontend/js/theme_tester_ui.js';
 import { initSettingsUI } from './frontend/js/settings_ui.js';
 import { PromptInjector } from './frontend/js/prompt_injector.js';
-import { CallQueueManager } from './frontend/js/call_queue_manager.js';
+import { EchoCore, installEchoCore, registerEchoSlashCommands } from './frontend/js/echocore_sdk.js';
 // import { DailyEgg } from './frontend/js/daily_egg.js';
 
 // ================= 1. 配置区域 =================
+import { initRuntimeMode } from './frontend/js/runtime_mode.js';
+
+// 读取旧配置前先区分新安装，远程设置同步可能会填充 st_direct_tts。
+const mode = initRuntimeMode(extension_settings.st_direct_tts, localStorage);
+window.EchoCoreRuntimeMode = mode;
+PromptInjector.enabled = mode === 'full';
+let themeTester;
 const remoteConfig = TTS_Utils.getLatestRemoteConfig();
 
 // 统一解析后端 API 地址 (彻底支持反代 HTTPS 与动态端口，解决 Issue #2)
@@ -48,8 +48,7 @@ window.TTS_Events = TTS_Events;
 window.TTS_Reading = TTS_Reading;
 window.TTS_Templates = TTS_Templates;
 window.TTS_PromptInjector = PromptInjector;  // 暴露 PromptInjector 供全局消费
-window.LLM_Client = LLM_Client;  // 暴露 LLM_Client 供 mobile_ui.js 使用
-window.TTS_ThemeEngine = ThemeEngine;  // 暴露 ThemeEngine 供通知处理器等使用
+window.EchoCore = EchoCore;  // EchoCore v4.0 开放服务总线 SDK (保持所有 TTS_* 全局别名兼容)
 // window.TTS_DailyEgg = DailyEgg;  // 每日盲盒暂未开放
 // 不要覆盖整个 window.TTS_UI,只添加 Templates
 // ui_main.js 的 IIFE 已经初始化了 window.TTS_UI.CTX
@@ -73,12 +72,14 @@ function initPlugin() {
     // 2. 模块初始化
     TTS_API.init(MANAGER_API, remoteConfig.token || "");
     TTS_State.init();
+    if (extension_settings.st_direct_tts?.enabled === false) TTS_State.CACHE.settings.enabled = false;
     TTS_State.CACHE.API_URL = MANAGER_API; // 保存 API URL 供其他模块使用
-    if (TTS_Parser.init) TTS_Parser.init();
+    if (TTS_Parser.init) TTS_Parser.init(nodes => TTS_Reading.mount(nodes));
     if (TTS_Events.init) TTS_Events.init();
     if (TTS_Scheduler.init) TTS_Scheduler.init();
     if (PromptInjector.init) PromptInjector.init();
     TTS_Reading.init(eventSource, event_types);
+    installEchoCore(window);
 
     // 3. 建立局部引用
     const CACHE = TTS_State.CACHE;
@@ -106,32 +107,28 @@ function initPlugin() {
         });
     });
 
-    // 动态注入手机壳、通话全屏与 App 模块化样式表
-    const mobileCssUrl = `${MANAGER_API}/static/css/mobile.css?t=${new Date().getTime()}`;
-    const phoneCallCssUrl = `${MANAGER_API}/static/css/phone_call.css?t=${new Date().getTime()}`;
-    const mobileAppsCssUrl = `${MANAGER_API}/static/css/mobile_apps.css?t=${new Date().getTime()}`;
-
-    TTS_Utils.injectStyleLink('tts-mobile-force-style-link', mobileCssUrl);
-    TTS_Utils.injectStyleLink('tts-phone-call-style-link', phoneCallCssUrl);
-    TTS_Utils.injectStyleLink('tts-mobile-apps-style-link', mobileAppsCssUrl);
-    console.log("✅ [TTS] 全部模块化 CSS (Style, Mobile, Call, Apps) 已完成标准链路注入！");
-
     // 4. 定义核心回调函数 (传给 UI 模块使用)
+    let refreshVersion = 0;
     async function refreshData() {
+        const version = ++refreshVersion;
         // 动态获取最新配置并同步 API 地址
         const currentCfg = TTS_Utils.getLatestRemoteConfig();
         const currentUrls = TTS_Utils.resolveBackendUrls(currentCfg);
         TTS_API.init(currentUrls.httpUrl, currentCfg.token || "");
         CACHE.API_URL = currentUrls.httpUrl;
+        const isCurrent = () => version === refreshVersion &&
+            TTS_API.baseUrl === currentUrls.httpUrl && TTS_API.apiToken === (currentCfg.token || '');
 
         try {
             TTS_Utils.injectStyles();
             $('#tts-manager-btn').css({ 'border-color': 'rgba(255,255,255,0.3)', 'color': '#fff' }).text('🔊 TTS配置');
 
             const data = await TTS_API.getData();
+            if (!isCurrent()) return;
             $('#tts-emergency-box').remove();
 
             // 更新 State
+            const bindingsChanged = JSON.stringify(CACHE.mappings) !== JSON.stringify(data.mappings);
             CACHE.models = data.models;
             CACHE.mappings = data.mappings;
             if (data.minimax_voices) CACHE.minimax_voices = data.minimax_voices;
@@ -139,6 +136,12 @@ function initPlugin() {
             if (data.fish_audio_voices) CACHE.fish_audio_voices = data.fish_audio_voices;
             if (data.settings) {
                 CACHE.settings = { ...CACHE.settings, ...data.settings };
+                if (extension_settings.st_direct_tts?.enabled === false) CACHE.settings.enabled = false;
+                $('#tts-ext-master-enabled').prop('checked', CACHE.settings.enabled !== false);
+                if (mode === 'lite') {
+                    // 模型语速仍要生效，轻量模式无需通过提示词刷新来读取配置。
+                    PromptInjector.modelsConfig = data.settings.prompt_injector?.models || {};
+                }
                 if (window.TTS_SettingsUI && typeof window.TTS_SettingsUI.syncUIFromBackendSettings === 'function') {
                     window.TTS_SettingsUI.syncUIFromBackendSettings(data.settings);
                 }
@@ -162,7 +165,10 @@ function initPlugin() {
             const localIframeMode = localStorage.getItem('tts_plugin_iframe_mode');
             if (localIframeMode !== null) CACHE.settings.iframe_mode = (localIframeMode === 'true');
 
-            CACHE.pendingTasks.clear();
+            // 任务生命周期由调度器管理。配置刷新不能让同一段在合成期间重新入队。
+            PromptInjector.refreshAndInject();
+            if (bindingsChanged) TTS_Reading.refreshRecordings();
+            window.EchoCoreWizard?._refreshMountedBanners();
 
             // 刷新 UI
             if (TTS_UI.renderModelOptions) {
@@ -176,8 +182,10 @@ function initPlugin() {
             }
 
             // 开发者模式主题测试器
-            ThemeTesterUI.init(CACHE.settings);
+            themeTester?.init(CACHE.settings);
+            return data;
         } catch (e) {
+            if (!isCurrent()) return;
             console.error('[TTS] 刷新失败', e);
             if (!(e instanceof BackendError)) {
                 TTS_Utils.showNotification('TTS 插件刷新异常，请刷新酒馆页面。若仍失败，请查看控制台。', 'error');
@@ -188,10 +196,19 @@ function initPlugin() {
         }
     }
 
-    async function toggleMasterSwitch(checked) {
+    async function toggleMasterSwitch(checked, { localOnly = false } = {}) {
         CACHE.settings.enabled = checked;
+        $('#tts-ext-master-enabled').prop('checked', checked);
+        if (extension_settings.st_direct_tts) {
+            extension_settings.st_direct_tts.enabled = checked;
+            getContext()?.saveSettingsDebounced?.();
+        }
+        if (!checked) TTS_Reading.stop();
+        PromptInjector.refreshAndInject();
         if (checked && TTS_Parser.scan) TTS_Parser.scan();
-        try { await TTS_API.updateSettings({ enabled: checked }); } catch (e) { }
+        if (!localOnly) {
+            try { await TTS_API.updateSettings({ enabled: checked }); } catch (e) { }
+        }
     }
 
     async function toggleAutoGenerate(checked) {
@@ -209,18 +226,10 @@ function initPlugin() {
         localStorage.setItem('tts_bubble_style', styleName);
 
         try {
-            const response = await fetch(`${MANAGER_API}/update_settings`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ bubble_style: styleName })
-            });
-
-            const res = await response.json();
-            if (res.status === 'success') {
-                console.log("✅ 风格已永久保存:", styleName);
-                if (TTS_State.CACHE.settings) {
-                    TTS_State.CACHE.settings.bubble_style = styleName;
-                }
+            await TTS_API.updateSettings({ bubble_style: styleName });
+            console.log("✅ 风格已永久保存:", styleName);
+            if (TTS_State.CACHE.settings) {
+                TTS_State.CACHE.settings.bubble_style = styleName;
             }
         } catch (e) {
             console.error("❌ 保存风格失败:", e);
@@ -269,46 +278,33 @@ function initPlugin() {
         $('.tts-custom-select').removeClass('open');
     });
 
-    // 6. 启动心跳看门狗
-    function runWatchdog() {
-        if (document.hidden) return;
-
+    // 6. 事件驱动 DOM 扫描 + #chat 容器防抖观测 + 轻量样式保活（取代高频 1500ms 轮询与全 document.body 无防抖扫描）
+    function ensureStyleInjected() {
         if (TTS_Utils.getStyleContent) {
             const currentCSS = TTS_Utils.getStyleContent();
             if ($('#sovits-iframe-style-main').length === 0 && currentCSS) {
                 $('head').append(`<style id='sovits-iframe-style-main'>${currentCSS}</style>`);
             }
         }
-
-        if (CACHE.settings.enabled && TTS_Parser.scan) {
-            TTS_Parser.scan();
-        }
     }
 
-    // 立即执行一次
     refreshData();
 
-    // 启动循环
-    setInterval(runWatchdog, 1500);
-
-    // 启动 DOM 监听
-    const observer = new MutationObserver((mutations) => {
-        let shouldScan = false;
-        for (const mutation of mutations) {
-            if (mutation.addedNodes.length > 0) {
-                shouldScan = true;
-                break;
-            }
-        }
-        if (shouldScan && CACHE.settings.enabled && TTS_Parser.scan) {
-            TTS_Parser.scan();
-        }
+    function refreshChat() {
+        TTS_Parser.rebindChatObserver();
+        if (document.hidden) return;
+        ensureStyleInjected();
+        TTS_Parser.scan();
+        TTS_Reading.scheduleMount();
+    }
+    if (event_types.CHAT_CHANGED) eventSource.on(event_types.CHAT_CHANGED, refreshChat);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshChat();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
 
     // 暴露全局刷新
     window.refreshTTS = refreshData;
-    setTimeout(runWatchdog, 500);
+    setTimeout(refreshChat, 500);
 }
 
 // ================= [新增] 救援模式 UI (手动 IP 配置) =================
@@ -414,29 +410,31 @@ function updateEmergencyMessage(currentApi, error) {
 console.log("🚀 [TTS] 正在初始化插件...");
 initPlugin();
 
-// 初始化主题引擎（异步）
-if (TTS_Mobile && TTS_Mobile.init) {
-    TTS_Mobile.init().catch(err => {
-        console.error('❌ [TTS] 主题引擎初始化失败:', err);
-    });
+// 轻量模式跳过主题、工坊、手机和后台分析依赖。
+if (mode === 'full') {
+    for (const [name, id] of [['mobile', 'mobile'], ['phone_call', 'phone-call'], ['mobile_apps', 'mobile-apps']]) {
+        TTS_Utils.injectStyleLink(`tts-${id}-force-style-link`, `${MANAGER_API}/static/css/${name}.css`);
+    }
+    import('./frontend/js/full_runtime.js').then(async runtime => {
+        themeTester = runtime.ThemeTesterUI;
+        themeTester.init(TTS_State.CACHE.settings);
+        await runtime.startMobile();
+    }).catch(error => console.error('[EchoCore] 完整模式组件启动失败', error));
 }
 
-// 初始化聊天事件监听器 (延迟 2 秒,确保 SillyTavern 完全加载)
-setTimeout(() => {
-    if (ChatEventListener && ChatEventListener.init) {
-        console.log("📞 [Loader] 开始初始化聊天事件监听器...");
-        ChatEventListener.init();
-    } else {
-        console.warn("⚠️ [Loader] ChatEventListener 模块未找到");
-    }
-}, 2000);
-
-// 初始化原生扩展设置面板与系统提示词注入
+// 初始化原生扩展设置面板、系统提示词注入与 EchoCore STScript 斜杠命令
 eventSource.on(event_types.APP_READY, () => {
-    console.log("🛠️ [Loader] APP_READY: 正在挂载酒馆原生扩展设置面板...");
+    console.log("🛠️ [Loader] APP_READY: 正在挂载酒馆原生扩展设置面板与 EchoCore 命令...");
     initSettingsUI();
     if (PromptInjector && PromptInjector.refreshAndInject) {
         PromptInjector.refreshAndInject();
+    }
+    TTS_Parser.rebindChatObserver();
+    registerEchoSlashCommands(getContext?.() || window.SillyTavern?.getContext?.());
+    if (event_types?.CHAT_CHANGED) {
+        eventSource.on(event_types.CHAT_CHANGED, () => {
+            TTS_State.clearAudioMemory?.();
+        });
     }
 });
 

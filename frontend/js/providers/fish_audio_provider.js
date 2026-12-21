@@ -24,7 +24,7 @@ export class FishAudioProvider extends BaseTTSProvider {
             
             const mappings = (window.TTS_State && window.TTS_State.CACHE) ? window.TTS_State.CACHE.mappings : {};
             let voiceId = this.config.default_voice_id || '';
-            const mapped = mappings[charName];
+            const mapped = task.voiceOverride || mappings[charName];
             if (mapped && (mapped.startsWith('fish:') || mapped.startsWith('fish_audio:'))) {
                 voiceId = mapped.startsWith('fish:') ? mapped.slice(5) : mapped.slice(11);
             }
@@ -53,7 +53,7 @@ export class FishAudioProvider extends BaseTTSProvider {
         const mappings = (window.TTS_State && window.TTS_State.CACHE) ? window.TTS_State.CACHE.mappings : {};
         
         let voiceId = this.config.default_voice_id || '';
-        const mapped = mappings[charName];
+        const mapped = task.voiceOverride || mappings[charName];
         if (mapped && (mapped.startsWith('fish:') || mapped.startsWith('fish_audio:'))) {
             voiceId = mapped.startsWith('fish:') ? mapped.slice(5) : mapped.slice(11);
         }
