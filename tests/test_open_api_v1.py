@@ -65,7 +65,7 @@ class OpenApiV1Tests(unittest.TestCase):
         data = resp.json()
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["product"], "EchoCore")
-        self.assertEqual(data["version"], "4.0.0")
+        self.assertEqual(data["version"], "4.0.1")
         self.assertEqual(data["api_version"], "v1")
         for cap in ("tts", "director", "batch_fulltext", "open_sdk"):
             self.assertIn(cap, data["capabilities"])

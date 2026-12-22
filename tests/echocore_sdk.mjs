@@ -180,7 +180,7 @@ assert.equal(invalidations, 1);
 delete mockWindow.TTS_Reading;
 installEchoCore(mockWindow);
 assert.equal(mockWindow.EchoCore, EchoCore);
-assert.equal(EchoCore.version, '4.0.0');
+assert.equal(EchoCore.version, '4.0.1');
 assert.equal(EchoCore.apiVersion, '1');
 
 // 事件总线 on / off / emit 与取消订阅

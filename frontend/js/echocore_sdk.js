@@ -12,7 +12,7 @@ import { bindGlobalVoice, resolveCardScript } from './card_voices.js';
 import { SoundStage } from './sound_stage.js';
 import { reserveSpeech } from './events.js';
 
-export const ECHOCORE_VERSION = '4.0.0';
+export const ECHOCORE_VERSION = '4.0.1';
 export const ECHOCORE_API_VERSION = '1';
 
 export const STANDARD_EVENTS = Object.freeze([

@@ -11,9 +11,9 @@ Choose a narrator in reading settings. Open the sound bar menu on an assistant m
 
 Experimental live dialogue starts synthesizing closed `<echo-say>` lines during a normal one-on-one reply. New installations start in lightweight mode with rule-based narration. Switch to full mode and reload for the phone, workshop, background interactions and prompt injection.
 
-**Latest Release: v4.0.0** — Evolved into an open voice & immersion runtime with **tag-free AI Auto-Director dubbing**, **modular open APIs for character cards, presets & scripts**, and **lightweight on-demand Python runtime setup**.
+**[v4.0.1 fixes Windows startup](./RELEASE_NOTES_V4.0.1.md)**. Close the backend, update EchoCore in SillyTavern, then double-click `start.bat`. The launcher checks and repairs the Python environment automatically.
 
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE) ![Version](https://img.shields.io/badge/version-4.0.0-brightgreen) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE) ![Version](https://img.shields.io/badge/version-4.0.1-brightgreen) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple)
 
 **Noncommercial use only.** Starting with 4.0, EchoCore's own code is available under [PolyForm Noncommercial 1.0.0](./LICENSE). When sharing copies or modifications, include the terms or their URL and keep the `Required Notice:` attribution. Earlier MIT releases and third-party components retain their original licenses.
 
@@ -42,7 +42,7 @@ It features a high-performance Python FastAPI backend manager and a zero-build v
 * 📖 **Integration Guide**: See **[EchoCore Open API & Creator Integration Guide (`docs/EchoCore_Open_API_Guide.md`)](./docs/EchoCore_Open_API_Guide.md)**.
 
 ### 3. ⚡ On-Demand Lightweight Runtime, 3-Step Wizard & Performance Governance
-* **Lightweight Repo & On-Demand Runtime**: `runtime/` is no longer committed to Git. `start.bat` checks `runtime\python\python.exe`, `.venv\Scripts\python.exe`, and system Python 3.10+ first; only if none are available does it invoke `setup_runtime.bat --auto` to download the lightweight embedded Python archive (~15MB) with automatic PyPI mirror fallback.
+* **Windows startup**: Double-click `start.bat`. It checks Python and the required packages, then repairs or replaces an incomplete environment automatically.
 * **3-Step First-Run Setup Wizard**: Connectivity self-check → Director LLM source selection → TTS provider & narrator voice setup with instant demo playback.
 * **Full-text audio** uses a single browser WAV merge and upload. Batch lookups restore up to 200 recordings per request and account for script revisions.
 
@@ -61,13 +61,13 @@ git clone https://github.com/haide-D/SillyTavern-EchoCore.git SillyTavern-GPT-So
 ### Step 2: Start the EchoCore Backend (On-Demand Runtime)
 Inside the `SillyTavern-GPT-SoVITS` directory:
 * **Windows**: Double-click `start.bat`
-  * Reuses `runtime\python\python.exe`, `.venv\Scripts\python.exe`, or system Python 3.10+ automatically without downloading anything. Only if Python 3.10+ is missing will it automatically run `setup_runtime.bat --auto` to download the lightweight embedded Python runtime (~15MB zip) and install dependencies.
+  * Stay online during the first launch or after updating. The launcher reuses a working Python installation or downloads one if needed. If an older version closed immediately or reported missing pip or FastAPI, update and double-click `start.bat` again. You can leave `runtime` in place.
 * **Linux / macOS / Termux**: Run `./start.sh` (requires Python 3.10+).
 
 ### Step 3: Configure & Upgrade
 1. Open the Admin Dashboard at `http://localhost:3000/admin` to configure your TTS providers (ElevenLabs, MiniMax, Fish Audio, Doubao, or local GPT-SoVITS).
 2. Refresh SillyTavern and complete the 3-step onboarding wizard or click the floating orb to start using EchoCore.
-3. **Upgrading from 3.x**. Back up `data/`, `system_settings.json` and `character_mappings.json`. Stop the backend to release the bundled Python files. Use **Check for Updates** in SillyTavern or run `git pull --ff-only origin main` in the extension directory. Restart the backend, refresh SillyTavern and check for **v4.0.0** in the dashboard.
+3. **Upgrading from 3.x**. Back up `data/`, `system_settings.json` and `character_mappings.json`. Stop the backend to release the bundled Python files. Use **Check for Updates** in SillyTavern or run `git pull --ff-only origin main` in the extension directory. Restart the backend, refresh SillyTavern and check for **v4.0.1** in the dashboard.
 
 ---
 

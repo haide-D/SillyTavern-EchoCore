@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,7 @@ class TestM0RuntimeAndBrandFacade(unittest.TestCase):
         raw = (PROJECT_ROOT / "manifest.json").read_text(encoding="utf-8")
         data = json.loads(raw)
         self.assertEqual(data.get("display_name"), "EchoCore")
-        self.assertEqual(data.get("version"), "4.0.0")
+        self.assertEqual(data.get("version"), "4.0.1")
         self.assertEqual(data.get("name"), "SillyTavern-GPT-SoVITS")
         self.assertTrue(data.get("description"))
 
@@ -63,36 +64,59 @@ class TestM0RuntimeAndBrandFacade(unittest.TestCase):
             self.assertNotIn("长期稳定维护阶段", text)
             self.assertNotIn("Maintenance Mode", text)
 
-    def test_start_bat_on_demand_python_and_setup_runtime_auto(self):
-        text = (PROJECT_ROOT / "start.bat").read_text(encoding="utf-8")
-        self.assertIn("title EchoCore Backend Launcher", text)
-        self.assertIn(r"runtime\python\python.exe", text)
-        self.assertIn(r".venv\Scripts\python.exe", text)
-        self.assertIn(
-            'sys.version_info >= (3, 10)',
-            text,
-            "start.bat 必须通过 Python 自身校验版本 >= 3.10",
-        )
-        self.assertIn("WindowsApps", text, "start.bat 应跳过 Windows Store 空壳")
-        self.assertIn('call "%~dp0setup_runtime.bat" --auto', text)
-        self.assertIn("manager.py", text)
+    def test_windows_launchers_share_runtime(self):
+        script = (PROJECT_ROOT / "utils_admin/windows_runtime.ps1").read_text(encoding="utf-8-sig")
+        for name in ("start.bat", "setup_runtime.bat"):
+            text = (PROJECT_ROOT / name).read_text(encoding="utf-8")
+            self.assertIn(r"utils_admin\windows_runtime.ps1", text)
+            self.assertIn("if errorlevel 1 goto :failed", text)
+        setup = (PROJECT_ROOT / "setup_runtime.bat").read_text(encoding="utf-8")
+        for token in ("--auto", "/auto", "-SetupOnly"):
+            self.assertIn(token, setup)
+        for token in (r"runtime\python\python.exe", r".venv\Scripts\python.exe", "WindowsApps",
+                      "sys.version_info >= (3, 10)", "manager.py", "3.10.11", "import site",
+                      "https://pypi.tuna.tsinghua.edu.cn/simple"):
+            self.assertIn(token, script)
 
-        # 验证查找顺序：runtime -> .venv -> system python -> setup_runtime.bat --auto
-        pos_runtime = text.index('if exist "%RUNTIME_PYTHON%"')
-        pos_venv = text.index('if exist "%VENV_PYTHON%"')
-        pos_sys = text.index("sys.version_info >= (3, 10)")
-        pos_auto = text.index('call "%~dp0setup_runtime.bat" --auto')
-        self.assertTrue(pos_runtime < pos_venv < pos_sys < pos_auto)
+    @unittest.skipUnless(os.name == "nt", "requires Windows CMD and Windows PowerShell")
+    def test_windows_cmd_handles_upgrade_and_setup_failure_offline(self):
+        with tempfile.TemporaryDirectory(prefix="Echo 测试 (4.0) & ! ") as tmp:
+            root = Path(tmp)
+            utils = root / "utils_admin"
+            utils.mkdir()
+            for name in ("start.bat", "setup_runtime.bat"):
+                shutil.copyfile(PROJECT_ROOT / name, root / name)
+            # Exercise real CMD parsing and interpreter selection. Stub the two
+            # network operations so regressions can never install packages.
+            script = (PROJECT_ROOT / "utils_admin/windows_runtime.ps1").read_text(encoding="utf-8-sig")
+            script = script.replace("function Get-VerifiedArchive($urls, $path, $hash) {",
+                                    "function Get-VerifiedArchive($urls, $path, $hash) { throw 'offline'")
+            script = script.replace("function Install-Dependencies([string]$exe) {",
+                                    "function Install-Dependencies([string]$exe) { throw 'offline'")
+            (utils / "windows_runtime.ps1").write_text(script, encoding="utf-8-sig")
+            (utils / "check_runtime.py").write_text("import sys; print('warning', file=sys.stderr)\n")
+            (root / "manager.py").write_text("from pathlib import Path; Path('started').touch()\n")
+            env = dict(os.environ, ECHOCORE_NO_BROWSER="1", PIP_NO_INDEX="1")
+            env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + str(Path(os.environ["SystemRoot"]) / "System32")
 
-    def test_setup_runtime_bat_supports_auto_mode_and_tsinghua_fallback(self):
-        text = (PROJECT_ROOT / "setup_runtime.bat").read_text(encoding="utf-8")
-        self.assertIn("--auto", text)
-        self.assertIn("/auto", text)
-        self.assertIn("AUTO_MODE", text)
-        self.assertIn("https://pypi.tuna.tsinghua.edu.cn/simple", text)
-        self.assertIn("import site", text)
-        self.assertIn("3.10.11", text)
-        self.assertNotIn("commit the 'runtime' folder", text)
+            def run(*args):
+                return subprocess.run(["cmd.exe", "/d", "/c", *args], cwd=root, env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+
+            for old in (False, True):
+                if old:
+                    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "runtime/python"],
+                                   cwd=root, check=True, timeout=30)
+                    # A real executable with a missing pip mimics a partial upgrade.
+                    (root / "runtime/python/Scripts/python.exe").rename(root / "runtime/python/python.exe")
+                result = run("start.bat")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((root / "started").exists())
+                (root / "started").unlink()
+            result = run("setup_runtime.bat", "--auto")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(b"offline", result.stdout)
+            self.assertFalse((root / "started").exists())
 
     def test_start_sh_updated_title_and_python310_check(self):
         text = (PROJECT_ROOT / "start.sh").read_text(encoding="utf-8")

@@ -273,6 +273,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SillyTavern-GPT-SoVITS 后端管理器")
     parser.add_argument("--share", action="store_true", help="自动创建 Cloudflare 免费公网安全穿透隧道 (提供免费 HTTPS/WSS 远程地址)")
     parser.add_argument("--port", type=int, default=None, help="自定义监听端口")
+    parser.add_argument("--open-admin", action="store_true", help="启动后打开管理面板")
     parser.add_argument("--ssl-cert", type=str, default=None, help="SSL 证书文件路径 (.crt/.pem)")
     parser.add_argument("--ssl-key", type=str, default=None, help="SSL 私钥文件路径 (.key)")
     args, _ = parser.parse_known_args()
@@ -301,8 +302,18 @@ if __name__ == "__main__":
     ssl_cert = args.ssl_cert or settings.get("ssl_cert_file")
     ssl_key = args.ssl_key or settings.get("ssl_key_file")
 
+    secure = ssl_cert and ssl_key and os.path.exists(ssl_cert) and os.path.exists(ssl_key)
+    if args.open_admin and os.environ.get("ECHOCORE_NO_BROWSER") != "1":
+        import threading
+        import webbrowser
+
+        url = f"{'https' if secure else 'http'}://127.0.0.1:{port}/admin/"
+        opener = threading.Timer(5, webbrowser.open, args=(url,))
+        opener.daemon = True
+        opener.start()
+
     try:
-        if ssl_cert and ssl_key and os.path.exists(ssl_cert) and os.path.exists(ssl_key):
+        if secure:
             print(f"[SSL] 🔒 已启用原生 HTTPS/WSS 加密模式")
             uvicorn.run(app, host="0.0.0.0", port=port, ssl_certfile=ssl_cert, ssl_keyfile=ssl_key, access_log=False)
         else:

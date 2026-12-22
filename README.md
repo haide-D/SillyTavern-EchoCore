@@ -5,11 +5,11 @@
 
 [**English**](./README_EN.md) | [**简体中文**](./README.md)
 
-**EchoCore 4.0.0 · 万物皆有回响。** 打开一段旧聊天，点「更多 → 从这里听」。从第一楼的初遇，到今天还没写完的对白，听一听这一路的故事。
+**EchoCore 4.0.1 · 万物皆有回响。** 打开一段旧聊天，点「更多 → 从这里听」。从第一楼的初遇，到今天还没写完的对白，听一听这一路的故事。
 
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE) ![Version](https://img.shields.io/badge/version-4.0.0-brightgreen) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE) ![Version](https://img.shields.io/badge/version-4.0.1-brightgreen) ![Python](https://img.shields.io/badge/python-3.10+-yellow) ![SillyTavern](https://img.shields.io/badge/SillyTavern-Extension-purple)
 
-**[4.0 更新说明](./RELEASE_NOTES_V4.0.0.md) · [卡作者与开发者指南](./docs/EchoCore_Open_API_Guide.md)**
+**[4.0.1 Windows 启动修复](./RELEASE_NOTES_V4.0.1.md) · [4.0 更新说明](./RELEASE_NOTES_V4.0.0.md) · [卡作者与开发者指南](./docs/EchoCore_Open_API_Guide.md)**
 
 **严禁商用。** 从 4.0 起，EchoCore 自有代码采用 [PolyForm Noncommercial 1.0.0](./LICENSE)。欢迎非商业使用、修改与分享。分发时请附上协议全文或协议链接，并保留 `Required Notice:` 署名。已按 MIT 发布的历史版本沿用原许可，第三方组件沿用各自许可。
 
@@ -39,7 +39,7 @@ EchoCore 4.0 将核心语音、导演编排、声景 BGM 与来电/窃听能力�
 * 📖 **完整开发与接入指南**：请参阅 **[EchoCore 开放接口与角色卡接入指南 (`docs/EchoCore_Open_API_Guide.md`)](./docs/EchoCore_Open_API_Guide.md)**。
 
 ### 3. ⚡ 轻量化按需运行时、极简 3 步向导与底层性能治理
-* **仓库轻量化 + 按需下载运行时**：不再随 Git 仓库打包数十 MB 的 `runtime/` 文件夹。Windows 启动脚本优先检测已有本地运行时、`.venv` 或系统 Python 3.10+；仅当环境缺失时，才会按需自动下载约 15MB 压缩包的轻量嵌入式 Python，并支持国内 PyPI 镜像自动回退。
+* **Windows 自动检查环境**：双击一次 `start.bat` 即可。启动器会检查本地 Python 和依赖，发现旧环境损坏时自动尝试修复或重建。
 * **极简首次 3 步使用向导**：连通性自检 → 选择/复用导演 LLM 源 → 配置 TTS 供应商与旁白音色并一键试播，快速完成初次上手。
 * **剧本与录音** 调度器直接接收剧本数据。浏览器合并 WAV 后上传，恢复时一次查询最多 200 条录音，按剧本修订版本匹配。
 
@@ -58,7 +58,7 @@ git clone https://github.com/haide-D/SillyTavern-EchoCore.git SillyTavern-GPT-So
 ### 步骤 2: 启动 EchoCore 后端服务（按需下载运行时）
 在 `SillyTavern-GPT-SoVITS` 目录下：
 * **Windows**: 双击 `start.bat`
-  * 脚本会按顺序检测 `runtime\python\python.exe` → `.venv\Scripts\python.exe` → 系统 Python 3.10+；若本机已有 Python 3.10+ 则直接使用，**不额外下载任何运行时**；仅当未检测到 Python 3.10+ 时，自动调用 `setup_runtime.bat --auto` 按需下载轻量嵌入式 Python（约 15MB 压缩包）并安装依赖（官方源失败自动回退清华镜像）。
+  * 首次启动或更新后请保持联网，等管理面板打开。启动器会优先复用可用的 Python，必要时自动下载和安装。遇到旧版闪退或提示缺少 pip、FastAPI，更新后直接双击 `start.bat`，无需删除 `runtime` 或手动安装 Python。
 * **Linux / macOS / Termux**: 终端运行 `./start.sh`（需 Python 3.10+）。
 
 ### 步骤 3: 在管理面板与向导中完成配置
@@ -71,7 +71,7 @@ git clone https://github.com/haide-D/SillyTavern-EchoCore.git SillyTavern-GPT-So
 
 1. 在酒馆扩展设置找到 EchoCore（旧版显示 SillyTavern-GPT-SoVITS），点击「检查更新」，或在插件目录执行 `git pull --ff-only origin main`。
 2. 运行 `start.bat` 或 `./start.sh` 启动后端，刷新酒馆。首次启动可能需要下载依赖。
-3. 确认管理面板显示 **v4.0.0**，再打开旧聊天试听。
+3. 确认管理面板显示 **v4.0.1**，再打开旧聊天试听。
 
 
 ---

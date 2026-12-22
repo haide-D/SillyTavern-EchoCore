@@ -153,7 +153,7 @@ def health():
     return {
         "status": "ok",
         "product": "EchoCore",
-        "version": "4.0.0",
+        "version": "4.0.1",
         "api_version": "v1",
         "capabilities": ["tts", "director", "batch_fulltext", "open_sdk", "edge_tts", "diagnostics"],
     }

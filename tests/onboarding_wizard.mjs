@@ -107,7 +107,7 @@ try {
             return Response.json({
                 status: 'ok',
                 product: 'EchoCore',
-                version: '4.0.0',
+                version: '4.0.1',
                 api_version: 'v1',
                 capabilities: ['tts', 'director', 'batch_fulltext', 'open_sdk'],
             });
@@ -132,7 +132,7 @@ try {
         Authorization: 'Bearer test-token',
     });
     assert.equal(healthOk.ok, true);
-    assert.equal(healthOk.version, '4.0.0');
+    assert.equal(healthOk.version, '4.0.1');
     assert.deepEqual(healthOk.capabilities, ['tts', 'director', 'batch_fulltext', 'open_sdk']);
     assert.equal(healthOk.voiceCount, 4);
     assert.equal(healthOk.mappingCount, 2);
